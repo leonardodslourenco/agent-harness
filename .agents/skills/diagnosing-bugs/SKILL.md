@@ -40,11 +40,12 @@ Antes de alterar código de produção, criar um comando único que reproduza o 
 1. Aplicar a correção mínima focada na causa raiz (respeitar o limite de 3 ficheiros de `AGENTS.md`; pedir confirmação antes de editar mais de 3 ficheiros em simultâneo).
 2. Remover todos os `print`, `console.log`, breakpoints ou scripts temporários usados durante o diagnóstico.
 
-### 4. Validar com teste de regressão
+### 4. Validar com teste de regressão e registar commit local
 
 1. Confirmar que a reprodução do passo 1 passa agora sem erros e mantê-la integrada na suite de testes do projeto como teste de regressão.
 2. Executar a suite de testes e linter relevantes para garantir que não surgiram regressões.
-3. Apresentar um resumo curto com:
+3. Se o projeto for um repositório Git e os testes estiverem a verde, inspecionar `git status`, fazer stage apenas dos ficheiros da correção e do teste (nunca `.env`, segredos ou ficheiros temporários) e criar um commit local em Inglês (`fix: ...`). **Nunca** executar `git push` automaticamente.
+4. Apresentar um resumo curto com:
    - **Causa raiz** identificada;
-   - **Correção aplicada** (ficheiros alterados);
+   - **Correção aplicada** (ficheiros alterados e hash do commit local);
    - **Teste de regressão** e resultado da execução.

@@ -22,7 +22,7 @@ Constrói funcionalidades e correções em fatias verticais pequenas: **um teste
 
 ### 1. Planear as fatias de comportamento
 
-1. Confirmar o requisito em `RUBRIC_CHECKLIST.md` (se existir) e garantir que a checklist foi aprovada antes de escrever código (conforme `AGENTS.md`).
+1. Garantir que o requisito está aprovado em `RUBRIC_CHECKLIST.md` e que o trabalho está numa branch dedicada (`feat/<nome>` ou `fix/<nome>`, nunca `main`/`master`), conforme `AGENTS.md`.
 2. Decompor o requisito numa pequena lista ordenada de comportamentos observáveis:
    - Caso base simples (caminho feliz);
    - Validação de inputs inválidos e tratamento de erros;

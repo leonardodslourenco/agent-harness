@@ -11,6 +11,7 @@ Estas regras aplicam-se a todos os turnos neste repositório.
 
 - **Gate de implementação:** Nunca escrever nem gerar código de aplicação antes de existir um ficheiro `RUBRIC_CHECKLIST.md` na raiz do repositório **explicitamente aprovado pelo utilizador**.
 - **Fluxo de trabalho com skills:**
+  0. *(Se existir código base/starter repo)* Usar `codebase-onboarding` primeiro; em caso de conflito de versões ou restrições, prevalece sempre o enunciado.
   1. Ao receber um enunciado, PDF ou briefing de projeto, usar a skill `briefing-analyzer`.
   2. Ao concluir cada funcionalidade, marco ou etapa do plano, usar a skill `verify-before-done`.
   3. Ao preparar a entrega final ou revisão pré-submissão, usar a skill `submission-packager`.
@@ -23,12 +24,12 @@ Estas regras aplicam-se a todos os turnos neste repositório.
 
 ## Controlo de Alterações
 
-- **Limite de impacto:** Antes de criar, editar ou apagar **mais de 3 ficheiros em simultâneo**, apresentar um plano curto (ficheiros afetados e objetivo de cada alteração) e aguardar confirmação do utilizador.
+- **Limite de impacto:** Antes de criar, editar ou apagar **mais de 3 ficheiros em simultâneo** numa ação fora de um plano ou checklist já aprovado, apresentar um plano curto (ficheiros afetados e objetivo de cada alteração) e aguardar confirmação do utilizador.
 - **Foco no escopo:** Limitar as alterações à tarefa pedida; evitar refatorizações paralelas não solicitadas.
 
 ## Fluxo Git (Branches e PRs)
 
-- **Nunca desenvolver em `main`/`master`:** Antes de iniciar cada funcionalidade, marco ou correção, criar uma branch dedicada a partir de `main` atualizado (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>`, `docs/<nome>`).
+- **Nunca desenvolver em `main`/`master`:** Antes de iniciar cada funcionalidade, marco ou correção, criar uma branch dedicada a partir de `main` atualizado (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>`, `docs/<nome>`). O setup inicial (`AGENTS.md` e `RUBRIC_CHECKLIST.md`) deve ficar numa branch `docs/project-setup` antes do primeiro código.
 - **1 branch + 1 PR por funcionalidade/marco:** Manter cada branch focada num único objetivo ou grupo lógico de tarefas, com commits locais atómicos em Inglês (Conventional Commits).
 - **Ações remotas sob confirmação:** Nunca executar `git push` nem abrir Pull Requests (`gh pr create`) automaticamente; apresentar o resumo da etapa e pedir confirmação explícita ao utilizador primeiro.
 

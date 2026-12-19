@@ -30,11 +30,12 @@ Executar verificações concretas no repositório:
   - Pesquisar por credenciais hardcoded (chaves API, passwords, tokens, URLs com segredos).
   - Confirmar que `.env` (e ficheiros locais equivalentes) consta no `.gitignore` e não está rastreado pelo Git (`git ls-files`).
   - Se o projeto usa variáveis de ambiente, confirmar que existe um `.env.example` atualizado e sem valores sensíveis.
+- **Ficheiros herdados do template:** confirmar com o utilizador se `AGENTS.md`, `.agents/` e `RUBRIC_CHECKLIST.md` devem permanecer no repositório ou ser excluídos da entrega final.
 - Reportar todos os problemas encontrados. Se a limpeza exigir modificar ou apagar mais de 3 ficheiros em simultâneo, apresentar o plano curto e pedir confirmação ao utilizador antes de aplicar (conforme `AGENTS.md`).
 
 ### 3. Criar ou atualizar `README.md`
 
-Criar ou atualizar o `README.md` na raiz do repositório com informação concisa, exata e reproduzível a partir de um clone limpo:
+Criar ou atualizar o `README.md` na raiz do repositório (substituindo integralmente o `README.md` inicial do template, se presente) com informação concisa, exata e reproduzível a partir de um clone limpo:
 
 1. **Descrição e Arquitetura:** objetivo do projeto e organização das pastas/módulos principais.
 2. **Pré-requisitos:** versões exatas de linguagem, runtime, gestor de pacotes ou serviços externos necessários.
@@ -44,9 +45,10 @@ Criar ou atualizar o `README.md` na raiz do repositório com informação concis
 
 Garantir que nenhum comando documentado no `README.md` está desatualizado ou inventado.
 
-### 4. Apresentar relatório pré-submissão
+### 4. Fechar o ciclo Git e apresentar relatório pré-submissão
 
-Concluir com um veredito claro contendo:
+1. Verificar que todas as feature branches concluídas já foram integradas em `main`/`master`; aplicar as limpezas finais e o `README.md` numa branch dedicada (`docs/submission`), criar o commit local em Inglês e propor `git push` + Pull Request para `main` (só executar após confirmação).
+2. Concluir com um veredito claro contendo:
 
 - **Cobertura da rubrica:** número de itens concluídos vs. total (`X/Y`) e lista explícita de quaisquer requisitos em falta.
 - **Higiene e segurança:** problemas encontrados e respetivo estado (corrigidos ou pendentes de ação).

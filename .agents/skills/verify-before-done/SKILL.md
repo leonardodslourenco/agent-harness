@@ -3,7 +3,7 @@ name: verify-before-done
 description: >-
   Deteta e executa automaticamente os comandos de build, linter e testes do
   projeto, corrige erros ou avisos, atualiza RUBRIC_CHECKLIST.md, cria um
-  commit local de checkpoint e apresenta um resumo dos resultados. Ativar
+  commit local na branch da etapa e propõe o Pull Request para main. Ativar
   sempre que uma funcionalidade, marco ou etapa do plano de implementação for
   concluída; NÃO ativar durante a fase de planeamento ou análise de enunciado.
 ---
@@ -46,18 +46,20 @@ Inspecionar primeiro a secção de contexto em `AGENTS.md` e depois os ficheiros
 - Alterar de `- [ ]` para `- [x]` **apenas** os itens totalmente implementados e confirmados pelos testes/verificações desta etapa.
 - Manter intactos os restantes itens pendentes. Se um requisito foi apenas parcialmente implementado, mantê-lo como `- [ ]`.
 
-### 4. Criar commit local de checkpoint
+### 4. Criar commit local na branch da etapa
 
 - Se o projeto estiver num repositório Git e existirem alterações desta etapa:
-  1. Inspecionar `git status` e fazer `git add` apenas dos ficheiros relevantes da etapa e de `RUBRIC_CHECKLIST.md` (**nunca** incluir `.env`, segredos ou ficheiros temporários).
-  2. Criar um commit local em Inglês usando Conventional Commits (ex.: `feat: ...`, `fix: ...`, `test: ...`, `refactor: ...`).
-  3. **Nunca** executar `git push` automaticamente; o envio para o remoto fica sempre a cargo do pedido explícito do utilizador.
+  1. Verificar a branch atual (`git branch --show-current`). Se estiver em `main`/`master`, criar e mudar primeiro para uma branch dedicada (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>` ou `docs/<nome>`).
+  2. Inspecionar `git status` e fazer `git add` apenas dos ficheiros relevantes da etapa e de `RUBRIC_CHECKLIST.md` (**nunca** incluir `.env`, segredos ou ficheiros temporários).
+  3. Criar um commit local em Inglês usando Conventional Commits (ex.: `feat: ...`, `fix: ...`, `test: ...`, `refactor: ...`).
+  4. **Nunca** executar `git push` nem `gh pr create` automaticamente; aguardar confirmação explícita do utilizador.
 
-### 5. Apresentar resumo curto de verificação
+### 5. Apresentar resumo e propor Pull Request
 
 Fechar a etapa com um resumo objetivo contendo:
 
 - **Ficheiros alterados:** lista breve dos ficheiros criados ou modificados.
 - **Verificações executadas:** comandos corridos e resultado concreto (ex.: build OK, 0 erros de lint, `14/14` testes passados).
 - **Progresso na rubrica:** itens marcados como `[x]` em `RUBRIC_CHECKLIST.md` (ou indicação de que nenhum item completo foi fechado nesta etapa).
-- **Commit local:** hash curto e mensagem do commit criado (ou indicação se não aplicável).
+- **Branch e commit local:** nome da branch, hash curto e mensagem do commit criado.
+- **Proposta de PR:** título sugerido (em Inglês) e pergunta explícita ao utilizador se pretende fazer `git push -u origin <branch>` e abrir o Pull Request para `main` (`gh pr create --base main`, incluindo resumo, testes e itens da rubrica). Só executar após confirmação.

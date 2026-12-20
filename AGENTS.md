@@ -24,7 +24,7 @@ Estas regras aplicam-se a todos os turnos neste repositório.
 
 ## Fluxo Git e Guardas Determinísticos
 
-- **Proteções ativas no harness:** `.agents/hooks.json` (Antigravity `PreToolUse` via `.agents/scripts/guard.py`) e `.githooks/pre-commit` bloqueiam commits diretos em `main`/`master` e stage/commit de `.env*` (exceto `.env.example`), e exigem confirmação explícita em `git push` e `gh pr create`.
+- **Proteções ativas no harness:** `.agents/hooks.json` (Antigravity `PreToolUse` via `.agents/scripts/guard.py`) e `.githooks/pre-commit` bloqueiam mutações diretas em `main`/`master` (`commit`, `merge`, `rebase`, `cherry-pick`, `revert`), `git commit --no-verify` e stage/commit de `.env*` (exceto `.env.example`), e impõem confirmação explícita (`force_ask`) em `git push`, `gh pr create` e `gh pr merge`.
 - **1 branch + 1 PR por funcionalidade/marco:** Criar branch dedicada a partir da branch base atualizada (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>`, `docs/<nome>`; setup inicial em `docs/project-setup`), com commits locais atómicos em Inglês (Conventional Commits).
 - **Fecho de etapa:** Apresentar resumo (ficheiros, checks executados, progresso na rubrica, branch/commit local e título de PR sugerido) e aguardar confirmação antes de enviar para o remoto.
 

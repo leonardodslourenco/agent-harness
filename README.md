@@ -5,9 +5,9 @@ Template de **Context + Harness Engineering** (`AGENTS.md`, `.agents/hooks.json`
 ## Estrutura
 
 - **`AGENTS.md`**: regras permanentes compactas (idioma, gate de `RUBRIC_CHECKLIST.md` com exceção para labs/hotfixes, debugging com reprodução determinística, verificação `build → lint → testes`, escopo baseado em risco e fluxo `1 branch + 1 PR`).
-- **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` nativo do Antigravity (`run_command`) que bloqueia mecanicamente commits em `main`/`master` e stage/commit de `.env*` (exceto `.env.example`), e impõe `force_ask` em `git push` e `gh pr create`.
+- **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` nativo do Antigravity (`run_command`) que bloqueia mecanicamente mutações diretas em `main`/`master` (`commit`, `merge`, `rebase`, `cherry-pick`, `revert`), `--no-verify` e stage/commit de `.env*` (exceto `.env.example`), impõe `force_ask` em `git push`, `gh pr create` e `gh pr merge`, e delega os restantes comandos em modo `ask` (nunca auto-aprovando comandos arbitrários).
 - **`.githooks/pre-commit` + `.gitattributes`**: guarda equivalente em POSIX `sh` puro (sem depender de Python) com line endings LF garantidos, para GitHub Copilot e uso direto no terminal.
-- **`.agents/scripts/preflight.py`**: auditoria pré-entrega determinística separando **`ERROR`** (exit `1`: `.env` rastreado ou fora do `.gitignore`, segredos, lixo rastreado, breakpoints) de **`WARNING`** (exit `0`: `.githooks` inativo, working tree sujo, `print`/`console.log` com `ficheiro:linha`, ficheiros do template).
+- **`.agents/scripts/preflight.py`**: auditoria pré-entrega determinística separando **`ERROR`** (exit `1`: `.env*` rastreado ou `.env`/`.env.local`/`.env.production` fora do `.gitignore`, segredos de alta precisão inclusive em Markdown, lixo rastreado, breakpoints com análise AST em Python) de **`WARNING`** (exit `0`: `.githooks` inativo, working tree sujo, `print`/`console.log` truncados a 10 ocorrências + contagem total, ficheiros do template).
 - **`.agents/skills/` (3 skills sob demanda):**
 
 | Skill | Quando usar |
@@ -18,7 +18,7 @@ Template de **Context + Harness Engineering** (`AGENTS.md`, `.agents/hooks.json`
 
 ## Pré-requisitos do Harness
 
-- **Antigravity hooks e `preflight.py`:** requerem **Python 3** no `PATH` (`python3`, `python` v3 ou `py -3` no Windows).
+- **Antigravity hooks e `preflight.py`:** requerem **Python 3** no `PATH` (`python`, `python3` ou `py -3` no Windows).
 - **Git pre-commit hook local (`.githooks/pre-commit`):** POSIX `sh` puro (funciona em Linux, macOS e Git Bash no Windows sem Python).
 
 ## Como usar
@@ -60,7 +60,7 @@ git config core.hooksPath .githooks
 
 ## Testar o Harness
 
-Os testes do próprio harness vivem isolados em `.agents/tests/test_harness.py` (fora da raiz, para não interferir com `pytest` ou suites do projeto):
+Os testes do próprio harness vivem isolados em `.agents/tests/test_harness.py` (fora da raiz, para não interferir com `pytest` ou suites do projeto) e correm automaticamente em `ubuntu-latest` e `windows-latest` via `.github/workflows/ci.yml`:
 
 ```bash
 python3 -m unittest discover -s .agents/tests -v

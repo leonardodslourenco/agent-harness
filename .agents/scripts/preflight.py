@@ -2,18 +2,20 @@
 """Deterministic pre-submission audit for academic repositories.
 
 Separates findings strictly into:
-- ERROR (exit code 1): tracked .env*, .env not ignored by .gitignore, tracked junk/artifacts,
-  unambiguous debug breakpoints, high-confidence hardcoded secrets (+ gitleaks if installed).
-- WARNING (exit code 0): local .githooks not enabled, dirty working tree, stdout/console prints
-  listed with file:line for manual review, template files still present.
+- ERROR (exit code 1): tracked .env*, .env/.env.local/.env.production not ignored
+  by .gitignore, tracked junk/artifacts, unambiguous debug breakpoints (AST-aware
+  for Python), high-confidence hardcoded secrets (+ gitleaks if installed).
+- WARNING (exit code 0): local .githooks not enabled, dirty working tree,
+  stdout/console prints (capped to avoid alert fatigue), template files present.
 
-Always scans tracked + non-ignored untracked files while excluding `.agents/` and `.githooks/`
-to prevent self-triggering.
+Always scans tracked + non-ignored untracked files while excluding `.agents/` and
+`.githooks/` to prevent self-triggering.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -24,6 +26,9 @@ from pathlib import Path
 from typing import Any
 
 EXCLUDED_PREFIXES = (".agents/", ".githooks/", ".git/")
+
+REQUIRED_IGNORED_ENV_SAMPLES = (".env", ".env.local", ".env.production")
+MAX_PRINT_WARNINGS = 10
 
 JUNK_DIR_PARTS = {
     "__pycache__",
@@ -62,7 +67,10 @@ PRINT_WARNING_RULES: dict[str, re.Pattern[str]] = {
     ".kt": re.compile(r"\bprintln\s*\("),
 }
 
-SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+SLASH_COMMENT_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".go", ".java", ".kt"}
+HASH_COMMENT_EXTS = {".py", ".rb"}
+
+HIGH_CONFIDENCE_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "private-key",
         re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
@@ -72,6 +80,9 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("api-sk-token", re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{24,})\b")),
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("slack-token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
+]
+
+GENERIC_CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "hardcoded-credential",
         re.compile(
@@ -103,6 +114,8 @@ def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=15,
     )
@@ -152,6 +165,75 @@ def is_placeholder_value(val: str) -> bool:
     return any(marker in low for marker in PLACEHOLDER_SUBSTRINGS)
 
 
+def strip_line_comment(line: str, ext: str) -> str:
+    """Remove trailing or full-line comments outside quotes for regex checks."""
+    stripped = line.lstrip()
+    if ext in SLASH_COMMENT_EXTS:
+        if stripped.startswith(("//", "/*", "*")):
+            return ""
+        marker = "//"
+    elif ext in HASH_COMMENT_EXTS:
+        if stripped.startswith("#"):
+            return ""
+        marker = "#"
+    else:
+        return line
+
+    in_single = False
+    in_double = False
+    escaped = False
+    n = len(line)
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if not in_single and not in_double:
+            if marker == "#" and ch == "#":
+                return line[:i]
+            if marker == "//" and ch == "/" and i + 1 < n and line[i + 1] == "/":
+                return line[:i]
+    return line
+
+
+def analyze_python_ast(text: str) -> tuple[list[tuple[int, str]], list[int]] | None:
+    """Use Python AST to find real breakpoints and print() calls without comment/docstring FPs."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+
+    breakpoints: set[tuple[int, str]] = set()
+    prints: set[int] = set()
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id == "breakpoint":
+                breakpoints.add((node.lineno, "python-breakpoint"))
+            elif func.id == "print":
+                prints.add(node.lineno)
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr == "set_trace"
+            and isinstance(func.value, ast.Name)
+            and func.value.id in {"pdb", "ipdb"}
+        ):
+            breakpoints.add((node.lineno, "python-breakpoint"))
+
+    return sorted(breakpoints), sorted(prints)
+
+
 def scan_repo(repo: Path) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
@@ -178,20 +260,27 @@ def scan_repo(repo: Path) -> dict[str, Any]:
                 }
             )
 
-    # 2. .gitignore protection for .env (ERROR)
+    # 2. .gitignore protection for .env, .env.local, and .env.production (ERROR)
     gitignore_path = repo / ".gitignore"
     if not gitignore_path.is_file():
         errors.append(
             {"code": "missing-gitignore", "message": "Repository root is missing .gitignore."}
         )
     else:
-        ignore_check = run_git(repo, ["check-ignore", "-q", ".env"])
-        if ignore_check.returncode != 0:
+        missing_ignored = [
+            sample
+            for sample in REQUIRED_IGNORED_ENV_SAMPLES
+            if run_git(repo, ["check-ignore", "-q", sample]).returncode != 0
+        ]
+        if missing_ignored:
             errors.append(
                 {
                     "code": "env-not-ignored",
                     "path": ".gitignore",
-                    "message": ".env is not ignored by .gitignore (verified via `git check-ignore`).",
+                    "message": (
+                        f"Environment file pattern(s) not ignored by .gitignore: "
+                        f"{', '.join(missing_ignored)} (verified via `git check-ignore`)."
+                    ),
                 }
             )
 
@@ -209,6 +298,8 @@ def scan_repo(repo: Path) -> dict[str, Any]:
             )
 
     # 4. Scan file contents for breakpoints (ERROR), secrets (ERROR), and prints (WARNING)
+    print_hits: list[str] = []
+
     for rel in all_scan_files:
         full = repo / rel
         if not full.is_file() or is_binary_file(full):
@@ -217,30 +308,44 @@ def scan_repo(repo: Path) -> dict[str, Any]:
         ext = full.suffix.lower()
         bp_rules = BREAKPOINT_RULES.get(ext, [])
         print_rule = PRINT_WARNING_RULES.get(ext)
-        scan_secrets = ext != ".md" and full.name.lower() != ".env.example"
+        scan_generic_creds = ext != ".md" and full.name.lower() != ".env.example"
 
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
 
+        # AST-based analysis for Python files (ignores comments and docstrings)
+        py_ast_result = analyze_python_ast(text) if ext == ".py" else None
+        if py_ast_result is not None:
+            py_bps, py_prints = py_ast_result
+            for lineno, code in py_bps:
+                errors.append(
+                    {
+                        "code": code,
+                        "path": f"{rel}:{lineno}",
+                        "message": f"Debug breakpoint found at {rel}:{lineno}",
+                    }
+                )
+            for lineno in py_prints:
+                print_hits.append(f"{rel}:{lineno}")
+
         for lineno, line in enumerate(text.splitlines(), start=1):
-            for code, pattern in bp_rules:
+            # High-confidence secret patterns run on ALL text files (including .md / .env.example)
+            for code, pattern in HIGH_CONFIDENCE_SECRET_PATTERNS:
                 if pattern.search(line):
                     errors.append(
                         {
-                            "code": code,
+                            "code": f"secret-{code}",
                             "path": f"{rel}:{lineno}",
-                            "message": f"Debug breakpoint found at {rel}:{lineno}",
+                            "message": f"Potential hardcoded secret ({code}) at {rel}:{lineno}",
                         }
                     )
 
-            if scan_secrets:
-                for code, pattern in SECRET_PATTERNS:
+            if scan_generic_creds:
+                for code, pattern in GENERIC_CREDENTIAL_PATTERNS:
                     match = pattern.search(line)
-                    if not match:
-                        continue
-                    if code == "hardcoded-credential" and is_placeholder_value(match.group(1)):
+                    if not match or is_placeholder_value(match.group(1)):
                         continue
                     errors.append(
                         {
@@ -250,22 +355,61 @@ def scan_repo(repo: Path) -> dict[str, Any]:
                         }
                     )
 
-            if print_rule and print_rule.search(line):
-                warnings.append(
-                    {
-                        "code": "console-print",
-                        "path": f"{rel}:{lineno}",
-                        "message": f"Review output/debug print at {rel}:{lineno}",
-                    }
-                )
+            # Breakpoint & print regex checks for non-Python files (or Python SyntaxError fallback)
+            if py_ast_result is None and (bp_rules or print_rule):
+                code_line = strip_line_comment(line, ext)
+                if code_line:
+                    for code, pattern in bp_rules:
+                        if pattern.search(code_line):
+                            errors.append(
+                                {
+                                    "code": code,
+                                    "path": f"{rel}:{lineno}",
+                                    "message": f"Debug breakpoint found at {rel}:{lineno}",
+                                }
+                            )
+                    if print_rule and print_rule.search(code_line):
+                        print_hits.append(f"{rel}:{lineno}")
+
+    info["consolePrintCount"] = len(print_hits)
+    for hit in print_hits[:MAX_PRINT_WARNINGS]:
+        warnings.append(
+            {
+                "code": "console-print",
+                "path": hit,
+                "message": f"Review output/debug print at {hit}",
+            }
+        )
+    if len(print_hits) > MAX_PRINT_WARNINGS:
+        omitted = len(print_hits) - MAX_PRINT_WARNINGS
+        warnings.append(
+            {
+                "code": "console-print-truncated",
+                "message": (
+                    f"... and {omitted} more output/debug print(s) omitted "
+                    f"(total: {len(print_hits)})."
+                ),
+            }
+        )
 
     # 5. Optional gitleaks check (ERROR if leaks found; honest metadata if absent)
     gitleaks_bin = shutil.which("gitleaks")
     if gitleaks_bin:
         gl = subprocess.run(
-            [gitleaks_bin, "detect", "--source", str(repo), "--no-banner", "--redact", "--exit-code", "1"],
+            [
+                gitleaks_bin,
+                "detect",
+                "--source",
+                str(repo),
+                "--no-banner",
+                "--redact",
+                "--exit-code",
+                "1",
+            ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=60,
         )
@@ -280,11 +424,16 @@ def scan_repo(repo: Path) -> dict[str, Any]:
     else:
         info["gitleaks"] = "not_installed"
 
-    # 6. Check local .githooks activation (WARNING)
+    # 6. Check local .githooks activation (WARNING, path-normalized)
     if (repo / ".githooks" / "pre-commit").is_file():
         hooks_path = run_git(repo, ["config", "--get", "core.hooksPath"]).stdout.strip()
         info["coreHooksPath"] = hooks_path or None
-        if hooks_path != ".githooks":
+        expected_hooks = (repo / ".githooks").resolve()
+        configured_hooks: Path | None = None
+        if hooks_path:
+            hp = Path(hooks_path)
+            configured_hooks = (hp if hp.is_absolute() else (repo / hp)).resolve()
+        if configured_hooks != expected_hooks:
             warnings.append(
                 {
                     "code": "githooks-inactive",

@@ -3,9 +3,11 @@
 .env.*
 !.env.example
 
-# OS & temporary artifacts
+# OS, Python bytecode & temporary artifacts
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
 *.log
 *.tmp
 *.bak

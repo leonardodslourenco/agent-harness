@@ -1,0 +1,16 @@
+{
+  "workflow-git-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "(python3 -c \"import sys; assert sys.version_info.major == 3\" && python3 scripts/guard.py) || (python -c \"import sys; assert sys.version_info.major == 3\" && python scripts/guard.py) || py -3 scripts/guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

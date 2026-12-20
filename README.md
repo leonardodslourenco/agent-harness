@@ -1,18 +1,25 @@
 # Academic Project Workflow
 
-Template minimalista de regras permanentes (`AGENTS.md`) e **Agent Skills** (`.agents/skills/`) para desenvolver projetos académicos com **Google Antigravity** (nativo) e **GitHub Copilot** (Agent Mode com suporte a `AGENTS.md` e `.agents/skills/`).
+Template de **Context + Harness Engineering** (`AGENTS.md`, `.agents/hooks.json`, scripts determinísticos, `.githooks/` e 3 Agent Skills) para desenvolver projetos académicos com **Google Antigravity** (nativo) e **GitHub Copilot** (Agent Mode com suporte a `AGENTS.md` e `.agents/skills/`).
 
 ## Estrutura
 
-- **`AGENTS.md`**: regras permanentes e autossuficientes (idioma, gate de `RUBRIC_CHECKLIST.md`, debugging por reprodução determinística, verificação obrigatória `build → lint → testes`, segurança, controlo de escopo baseado em risco e fluxo `1 branch + 1 PR` sob confirmação).
-- **`.gitignore`**: proteção base contra commit acidental de `.env` e ficheiros temporários.
+- **`AGENTS.md`**: regras permanentes compactas (idioma, gate de `RUBRIC_CHECKLIST.md` com exceção para labs/hotfixes, debugging com reprodução determinística, verificação `build → lint → testes`, escopo baseado em risco e fluxo `1 branch + 1 PR`).
+- **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` nativo do Antigravity (`run_command`) que bloqueia mecanicamente commits em `main`/`master` e stage/commit de `.env*` (exceto `.env.example`), e impõe `force_ask` em `git push` e `gh pr create`.
+- **`.githooks/pre-commit` + `.gitattributes`**: guarda equivalente em POSIX `sh` puro (sem depender de Python) com line endings LF garantidos, para GitHub Copilot e uso direto no terminal.
+- **`.agents/scripts/preflight.py`**: auditoria pré-entrega determinística separando **`ERROR`** (exit `1`: `.env` rastreado ou fora do `.gitignore`, segredos, lixo rastreado, breakpoints) de **`WARNING`** (exit `0`: `.githooks` inativo, working tree sujo, `print`/`console.log` com `ficheiro:linha`, ficheiros do template).
 - **`.agents/skills/` (3 skills sob demanda):**
 
 | Skill | Quando usar |
 | :--- | :--- |
 | `briefing-analyzer` | Ao receber o enunciado, PDF ou rubrica, para gerar `RUBRIC_CHECKLIST.md` e validar ambiguidades antes de programar |
-| `submission-packager` | Antes da entrega final, para auditar a rubrica, correr checks determinísticos de lixo/debug/segredos e gerar o `README.md` do projeto |
-| `handoff` | Apenas a pedido explícito (`/handoff`), para gerar um resumo limpo ao mudar de sessão ou de assistente |
+| `submission-packager` | Antes da entrega final, para auditar a rubrica, correr `.agents/scripts/preflight.py` e gerar o `README.md` do projeto |
+| `handoff` | Apenas quando pedido explicitamente pelo utilizador, para gerar um resumo estruturado ao mudar de sessão ou assistente |
+
+## Pré-requisitos do Harness
+
+- **Antigravity hooks e `preflight.py`:** requerem **Python 3** no `PATH` (`python3`, `python` v3 ou `py -3` no Windows).
+- **Git pre-commit hook local (`.githooks/pre-commit`):** POSIX `sh` puro (funciona em Linux, macOS e Git Bash no Windows sem Python).
 
 ## Como usar
 
@@ -20,24 +27,42 @@ Template minimalista de regras permanentes (`AGENTS.md`) e **Agent Skills** (`.a
 
 ```bash
 gh repo create <project-name> --template leonardodslourenco/workflow --private --clone
+cd <project-name>
+git config core.hooksPath .githooks
 ```
 
-Depois de clonar, criar a branch `docs/project-setup`, preencher os campos `[PREENCHER POR PROJETO]` em `AGENTS.md` e enviar o enunciado para gerar `RUBRIC_CHECKLIST.md`.
+Depois de ativar os hooks locais, criar a branch `docs/project-setup`, preencher `[PREENCHER POR PROJETO]` em `AGENTS.md` e enviar o enunciado para gerar `RUBRIC_CHECKLIST.md`.
 
 ### 2. Num projeto já existente *(versionado por tag/branch)*
 
-> **Atenção:** verificar antes se o projeto já tem `AGENTS.md`, `.agents/` ou `.gitignore` para não sobrescrever configurações existentes. Para fixar uma versão específica, substituir `main` por uma tag de release (ex.: `v2.0.0`).
+> Substituir `main` por uma tag de release (ex.: `v2.0.0`) para fixar a versão. Os comandos abaixo evitam sobrescrever um `AGENTS.md` ou `.gitignore` já existentes.
 
 **Linux / macOS / Git Bash:**
 ```bash
-tmp=$(mktemp -d) && git clone --depth=1 --branch main https://github.com/leonardodslourenco/workflow.git "$tmp" \
-  && cp -Ri "$tmp/AGENTS.md" "$tmp/.agents" . && rm -rf "$tmp"
+tmp=$(mktemp -d) && git clone --depth=1 --branch main https://github.com/leonardodslourenco/workflow.git "$tmp"
+for item in AGENTS.md .agents .githooks .gitattributes .gitignore; do
+  if [ -e "$item" ]; then echo "$item já existe (não sobrescrito)"; else cp -R "$tmp/$item" .; fi
+done
+chmod +x .githooks/pre-commit 2>/dev/null || true
+rm -rf "$tmp" && git config core.hooksPath .githooks
 ```
 
-**Windows (PowerShell):**
+**Windows (PowerShell 5.1+ / 7+):**
 ```powershell
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("wf-" + [guid]::NewGuid())
 git clone --depth=1 --branch main https://github.com/leonardodslourenco/workflow.git $tmp
-Copy-Item -Path "$tmp\AGENTS.md", "$tmp\.agents" -Destination . -Recurse -Confirm
-Remove-Item -Path $tmp -Recurse -Force
+foreach ($item in @('AGENTS.md', '.agents', '.githooks', '.gitattributes', '.gitignore')) {
+  if (Test-Path ".\$item") { Write-Host "$item já existe (não sobrescrito)" } else { Copy-Item "$tmp\$item" . -Recurse }
+}
+Remove-Item $tmp -Recurse -Force
+git config core.hooksPath .githooks
 ```
+
+## Testar o Harness
+
+Os testes do próprio harness vivem isolados em `.agents/tests/test_harness.py` (fora da raiz, para não interferir com `pytest` ou suites do projeto):
+
+```bash
+python3 -m unittest discover -s .agents/tests -v
+```
+*(Em Windows com `python` ou `py`: `python -m unittest discover -s .agents/tests -v` ou `py -3 -m unittest discover -s .agents/tests -v`.)*

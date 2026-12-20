@@ -14,7 +14,7 @@ case "$branch" in
 esac
 
 blocked=""
-staged=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
 if [ -n "$staged" ]; then
   while IFS= read -r path; do
     [ -z "$path" ] && continue

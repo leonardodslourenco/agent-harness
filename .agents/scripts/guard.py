@@ -3,10 +3,12 @@
 
 Enforces deterministic Git/GitHub safety rules while deferring all other
 commands to Antigravity's normal permission policy (`decision="ask"`):
-- deny: direct commit/merge/rebase/cherry-pick/revert on main/master
-- deny: bypassing Git hooks via `--no-verify`/`-n` or `-c core.hooksPath=...`
+- deny: direct commit/merge/rebase/cherry-pick/revert/am/pull (non ff-only) on main/master
+- deny: pushing to main/master (explicit refspec or current branch) and `git push --mirror`
+- deny: bypassing Git hooks via `--no-verify`/`-n`, `-c core.hooksPath=...`,
+  `GIT_CONFIG_*` env overrides, or `git config core.hooksPath <other>` / `--unset`
 - deny: staging or committing `.env` / `.env.*` (except `.env.example`)
-- force_ask: `git push`, `gh pr create`, `gh pr merge`
+- force_ask: other `git push`, `gh pr create`, `gh pr merge`
 - ask (default / fail-safe): all other commands and malformed payloads
 """
 
@@ -23,7 +25,9 @@ from pathlib import Path
 from typing import Any
 
 PROTECTED = {"main", "master"}
-MUTATION_SUBS = {"commit", "merge", "rebase", "cherry-pick", "revert"}
+MUTATION_SUBS = {"commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull"}
+ALLOWED_HOOKS_PATHS = {".githooks", "./.githooks", ".githooks/", "./.githooks/"}
+PUSH_VAL_OPTS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 ABORT_FLAGS = {"--abort", "--quit"}
 WRAPPERS = {"env", "command", "sudo", "nohup", "time", "exec"}
 CD_CMDS = {"cd", "chdir", "set-location", "sl", "push-location", "pushd"}
@@ -116,11 +120,15 @@ def tokenize(segment: str, *, is_windows: bool | None = None) -> list[str]:
         return [_unquote(t) for t in stripped.split()]
 
 
-def unwrap_command(tokens: list[str]) -> tuple[str, list[str]]:
+def unwrap_command(tokens: list[str], env: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """Strip wrappers and `VAR=VAL` prefixes; collected assignments go into `env`."""
     idx, n = 0, len(tokens)
     while idx < n:
         tok = tokens[idx]
         if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].isidentifier():
+            if env is not None:
+                key, val = tok.split("=", 1)
+                env[key.upper()] = _unquote(val)
             idx += 1
             continue
         base = os.path.basename(tok.replace("\\", "/")).lower()
@@ -158,6 +166,59 @@ def extract_nested_shell(exe: str, args: list[str]) -> tuple[str | None, bool]:
 def _overrides_hooks_path(config_spec: str) -> bool:
     key = config_spec.split("=", 1)[0].strip().lower()
     return key == "core.hookspath"
+
+
+def env_overrides_git_config(env: dict[str, str]) -> bool:
+    """True when env assignments inject Git config (GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT...)."""
+    return any(k == "GIT_CONFIG_PARAMETERS" or k == "GIT_CONFIG_COUNT" or k.startswith("GIT_CONFIG_KEY_") for k in env)
+
+
+def env_git_opts(env: dict[str, str]) -> list[str]:
+    opts: list[str] = []
+    if env.get("GIT_DIR"):
+        opts.append(f"--git-dir={env['GIT_DIR']}")
+    if env.get("GIT_WORK_TREE"):
+        opts.append(f"--work-tree={env['GIT_WORK_TREE']}")
+    return opts
+
+
+def config_changes_hooks_path(sub_args: list[str]) -> bool:
+    """Detect `git config` writes/unsets of core.hooksPath to anything except `.githooks`."""
+    positionals = [t for t in sub_args if not t.startswith("-")]
+    flags = {t.split("=", 1)[0] for t in sub_args if t.startswith("-")}
+    if not positionals or positionals[0].lower() != "core.hookspath":
+        if positionals[:1] in (["set"], ["unset"]) and len(positionals) > 1 and positionals[1].lower() == "core.hookspath":
+            return positionals[0] == "unset" or len(positionals) < 3 or positionals[2] not in ALLOWED_HOOKS_PATHS
+        return False
+    if flags & {"--unset", "--unset-all", "--replace-all", "--add"}:
+        return True
+    if flags & {"--get", "--get-all", "--get-regexp", "-l", "--list"} or len(positionals) < 2:
+        return False
+    return positionals[1] not in ALLOWED_HOOKS_PATHS
+
+
+def push_targets_protected(sub_args: list[str], current: set[str]) -> bool:
+    """True if `git push` would update refs/heads/main|master on the remote."""
+    positionals: list[str] = []
+    skip = False
+    for tok in sub_args:
+        if skip:
+            skip = False
+            continue
+        if tok in PUSH_VAL_OPTS:
+            skip = True
+        elif not tok.startswith("-"):
+            positionals.append(tok)
+    refspecs = positionals[1:]
+    if not refspecs:
+        return bool(current & PROTECTED) and not any(t in {"--tags", "--all", "--delete", "-d"} for t in sub_args)
+    for spec in refspecs:
+        spec = spec.lstrip("+")
+        dst = spec.split(":", 1)[1] if ":" in spec else spec
+        dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+        if dst in PROTECTED or (dst == "HEAD" and current & PROTECTED):
+            return True
+    return False
 
 
 def parse_git_invocation(
@@ -225,7 +286,7 @@ def parse_gh_subcommands(args: list[str]) -> list[str]:
 def run_git(cwd: str, extra_opts: list[str], git_args: list[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-C", cwd, *extra_opts, *git_args],
+            ["git", "-c", "core.quotePath=false", "-C", cwd, *extra_opts, *git_args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -417,7 +478,8 @@ def _eval_inner(
         tokens = tokenize(seg, is_windows=is_windows)
         if not tokens:
             continue
-        exe, args = unwrap_command(tokens)
+        env: dict[str, str] = {}
+        exe, args = unwrap_command(tokens, env)
         if not exe:
             continue
 
@@ -447,11 +509,14 @@ def _eval_inner(
 
         if exe != "git":
             continue
+        if env_overrides_git_config(env):
+            _add_unique(denies, "Injecting Git config via `GIT_CONFIG_*` environment variables is blocked.")
 
         for cwd in cwds:
             sub, sub_args, repo_cwd, extra_opts, hooks_override = parse_git_invocation(
                 args, cwd, is_windows=is_windows
             )
+            extra_opts = env_git_opts(env) + extra_opts
             if hooks_override:
                 _add_unique(denies, "Overriding `core.hooksPath` via `git -c` / `--config-env` is blocked.")
             if not sub:
@@ -469,8 +534,16 @@ def _eval_inner(
                 target_b, definite = extract_branch_switch(sub, sub_args)
                 if target_b:
                     pending_sw.append((rkey, target_b, definite, cur_branches()))
+            elif sub == "config":
+                if config_changes_hooks_path(sub_args):
+                    _add_unique(denies, "Changing or unsetting `core.hooksPath` (other than `.githooks`) is blocked.")
             elif sub == "push":
-                _add_unique(force_asks, "Pushing to a remote repository (`git push`) requires explicit user confirmation.")
+                if "--no-verify" in sub_args:
+                    _add_unique(denies, "Bypassing Git hooks with `git push --no-verify` is blocked.")
+                elif "--mirror" in sub_args or push_targets_protected(sub_args, cur_branches()):
+                    _add_unique(denies, "Pushing directly to protected branch `main`/`master` is blocked. Push a feature branch and open a Pull Request.")
+                else:
+                    _add_unique(force_asks, "Pushing to a remote repository (`git push`) requires explicit user confirmation.")
             elif sub == "add":
                 s_chars = {c for t in sub_args if t.startswith("-") and not t.startswith("--") for c in t[1:]}
                 force = "--force" in sub_args or "f" in s_chars
@@ -495,12 +568,15 @@ def _eval_inner(
             elif sub in MUTATION_SUBS:
                 if sub != "commit" and any(f in sub_args for f in ABORT_FLAGS):
                     continue
+                if sub == "pull" and "--ff-only" in sub_args:
+                    continue
                 protected_hits = sorted(b for b in cur_branches() if b in PROTECTED)
                 if protected_hits:
                     bstr = "/".join(protected_hits)
                     _add_unique(
                         denies,
-                        f"Direct `git {sub}` on protected branch `{bstr}` is blocked. Use a dedicated branch and Pull Request.",
+                        f"Direct `git {sub}` on protected branch `{bstr}` is blocked. Use a dedicated branch and Pull Request"
+                        + (" (to update the base branch use `git pull --ff-only`)." if sub == "pull" else "."),
                     )
                 if sub == "commit":
                     l_flags, s_chars, exp_paths = parse_commit_flags_and_paths(sub_args)

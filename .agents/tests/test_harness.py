@@ -686,5 +686,147 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(data["errors"], [])
 
 
+class AuditRoundThreeRegressionTests(unittest.TestCase):
+    """Regressions for the third independent audit of PR #3."""
+
+    def _decide(self, cmd: str, cwd: Path) -> str:
+        decision, _ = GUARD_MOD.evaluate_command(cmd, str(cwd), is_windows=False)
+        return decision
+
+    def test_guard_env_prefix_config_and_git_dir_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            feat = init_temp_repo(Path(td) / "feat", branch="feat/x")
+            main = init_temp_repo(Path(td) / "main", branch="main")
+            for cmd in (
+                "GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x",
+                "env GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x",
+                "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+                f'GIT_DIR="{(main / ".git").as_posix()}" git commit -m x',
+            ):
+                self.assertEqual(self._decide(cmd, feat), "deny", cmd)
+            self.assertEqual(self._decide("FOO=1 git commit -m x", feat), "ask")
+
+    def test_guard_pull_am_and_git_config_hooks_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            feat = init_temp_repo(Path(td) / "feat", branch="feat/x")
+            main = init_temp_repo(Path(td) / "main", branch="main")
+            for cmd in ("git pull", "git pull --rebase origin main", "git am patch.mbox"):
+                self.assertEqual(self._decide(cmd, main), "deny", cmd)
+            for cmd in ("git pull --ff-only", "git pull --ff-only origin main"):
+                self.assertEqual(self._decide(cmd, main), "ask", cmd)
+            self.assertEqual(self._decide("git pull", feat), "ask")
+            for cmd in (
+                "git config core.hooksPath /dev/null",
+                "git config --local core.hooksPath .git/hooks",
+                "git config --unset core.hooksPath",
+                "git config --unset-all core.hookspath",
+            ):
+                self.assertEqual(self._decide(cmd, feat), "deny", cmd)
+            for cmd in (
+                "git config core.hooksPath .githooks",
+                "git config --local core.hooksPath ./.githooks",
+                "git config --get core.hooksPath",
+                "git config core.hooksPath",
+                "git config user.name x",
+            ):
+                self.assertEqual(self._decide(cmd, feat), "ask", cmd)
+
+    def test_guard_push_to_protected_and_push_no_verify_are_denied(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            feat = init_temp_repo(Path(td) / "feat", branch="feat/x")
+            main = init_temp_repo(Path(td) / "main", branch="main")
+            for cmd in (
+                "git push origin main",
+                "git push -u origin master",
+                "git push origin HEAD:main",
+                "git push origin +main",
+                "git push origin feat/x:refs/heads/main",
+                "git push --no-verify origin feat/x",
+                "git push --mirror origin",
+            ):
+                self.assertEqual(self._decide(cmd, feat), "deny", cmd)
+            for cmd in ("git push", "git push origin HEAD", "git push -u origin"):
+                self.assertEqual(self._decide(cmd, main), "deny", cmd)
+            for cmd in ("git push", "git push -u origin feat/x", "git push origin main:feat/x", "git push origin HEAD"):
+                self.assertEqual(self._decide(cmd, feat), "force_ask", cmd)
+
+    def test_guard_commit_detects_env_under_non_ascii_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "repo", branch="feat/x")
+            (repo / "relatório").mkdir()
+            (repo / "relatório" / ".env").write_text("TOKEN=abc\n", encoding="utf-8")
+            run_git(repo, "add", "-f", "relatório/.env")
+            self.assertEqual(self._decide('git commit -m "x"', repo), "deny")
+
+    def test_pre_commit_blocks_env_under_non_ascii_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "repo", branch="feat/x")
+            run_git(repo, "config", "core.hooksPath", str(REPO_ROOT / ".githooks"))
+            run_git(repo, "config", "core.quotePath", "true")
+            (repo / "relatório").mkdir()
+            (repo / "relatório" / ".env").write_text("TOKEN=abc\n", encoding="utf-8")
+            run_git(repo, "add", "-f", "relatório/.env")
+            res = run_git(repo, "commit", "-m", "bad env")
+            self.assertNotEqual(res.returncode, 0, res.stdout)
+            self.assertIn("environment secret", res.stderr)
+
+    def test_preflight_skips_unignored_vendor_dirs_and_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "repo", branch="feat/x")
+            (repo / ".gitignore").write_text(".env\n.env.*\n!.env.example\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            for rel, body in (
+                (".venv/lib/site.py", "breakpoint()\n"),
+                ("venv/lib/site.py", "breakpoint()\n"),
+                ("node_modules/pkg/index.js", "debugger;\n"),
+            ):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+            run_git(repo, "add", ".gitignore", "app.py")
+            run_git(repo, "commit", "-m", "feat: app")
+
+            rc, data = self.run_preflight(repo)
+            self.assertEqual(rc, 0, data)
+            self.assertEqual(data["errors"], [])
+            self.assertIn("vendor-dir-not-ignored", {w["code"] for w in data["warnings"]})
+            self.assertLessEqual(data["info"]["scannedFiles"], 2)
+
+    def test_preflight_js_template_literals_do_not_hide_debugger(self) -> None:
+        lines = PREFLIGHT_MOD.strip_comments_by_line(
+            "const u = `https://a.pt`; debugger;\nconst s = `/*`;\ndebugger;\nconst t = `a\n// still string\nb`; debugger;\n",
+            ".js",
+        )
+        rule = PREFLIGHT_MOD.BREAKPOINT_RULES[".js"][0][1]
+        hits = [i for i, ln in enumerate(lines, start=1) if rule.search(ln)]
+        self.assertEqual(hits, [1, 3, 6], lines)
+
+    def test_preflight_generic_credentials_exempt_in_tests_but_tokens_are_not(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "repo", branch="feat/x")
+            (repo / ".gitignore").write_text(".env\n.env.*\n!.env.example\n", encoding="utf-8")
+            for rel in ("tests/test_auth.py", "src/__tests__/auth.test.js", "auth_test.go", "test_login.py"):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('password = "secret12345"\napi_key = "test_token_123"\n', encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "test: auth")
+            rc, data = self.run_preflight(repo)
+            self.assertEqual(rc, 0, data)
+            self.assertEqual(data["errors"], [])
+
+            (repo / "src" / "config.py").write_text('password = "secret12345"\n', encoding="utf-8")
+            (repo / "tests" / "test_token.py").write_text(
+                'TOKEN = "ghp_' + "A" * 36 + '"\n', encoding="utf-8"
+            )
+            rc, data = self.run_preflight(repo)
+            self.assertEqual(rc, 1, data)
+            codes = {(e["code"], e.get("path", "").split(":")[0]) for e in data["errors"]}
+            self.assertIn(("secret-hardcoded-credential", "src/config.py"), codes)
+            self.assertIn(("secret-github-token", "tests/test_token.py"), codes)
+
+    run_preflight = PreflightTests.run_preflight
+
+
 if __name__ == "__main__":
     unittest.main()

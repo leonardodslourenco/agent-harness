@@ -28,7 +28,10 @@ REQUIRED_IGNORED_ENV_SAMPLES = (".env", ".env.local", ".env.production")
 MAX_PRINT_WARNINGS = 10
 MAX_GITLEAKS_EXCERPT_LINES = 8
 
-JUNK_DIR_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
+JUNK_DIR_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
+# Dependency/build output dirs: never content-scanned when untracked (avoids reading thousands of files).
+VENDOR_DIR_PARTS = {".venv", "venv", "node_modules", "dist", "build", "target", ".tox", ".gradle"}
+TEST_DIR_PARTS = {"test", "tests", "__tests__", "spec", "specs"}
 JUNK_FILENAMES = {".ds_store", "thumbs.db"}
 JUNK_EXTENSIONS = {".pyc", ".pyo", ".tmp", ".bak", ".swp", ".orig", ".log"}
 
@@ -58,6 +61,7 @@ PRINT_WARNING_RULES: dict[str, re.Pattern[str]] = {
 }
 
 SLASH_COMMENT_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".go", ".java", ".kt"}
+BACKTICK_STRING_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go"}
 HASH_COMMENT_EXTS = {".py", ".rb"}
 
 HIGH_CONFIDENCE_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -128,6 +132,31 @@ def is_junk_path(rel_path: str) -> bool:
     return base in JUNK_FILENAMES or os.path.splitext(base)[1] in JUNK_EXTENSIONS
 
 
+def vendor_dir_of(rel_path: str) -> str | None:
+    parts = rel_path.replace("\\", "/").split("/")
+    for i, part in enumerate(parts[:-1]):
+        if part.lower() in VENDOR_DIR_PARTS:
+            return "/".join(parts[: i + 1]) + "/"
+    return None
+
+
+def is_test_path(rel_path: str) -> bool:
+    """Heuristic for unit-test files, where fake credentials are expected fixtures."""
+    parts = rel_path.replace("\\", "/").split("/")
+    if any(p.lower() in TEST_DIR_PARTS for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    stem = name.split(".", 1)[0]
+    low = name.lower()
+    return (
+        low.startswith("test_")
+        or stem.lower().endswith("_test")
+        or ".test." in low
+        or ".spec." in low
+        or stem.endswith(("Test", "Tests"))
+    )
+
+
 def list_git_files(repo: Path, extra_args: list[str]) -> list[str]:
     proc = run_git(repo, ["ls-files", "-z", *extra_args])
     return [p for p in proc.stdout.split("\x00") if p] if proc.returncode == 0 else []
@@ -153,8 +182,10 @@ def strip_comments_by_line(text: str, ext: str) -> list[str]:
         return lines
 
     out: list[str] = []
-    in_block = False
+    in_block = in_backtick = False
     is_slash = ext in SLASH_COMMENT_EXTS
+    has_backtick = ext in BACKTICK_STRING_EXTS
+    backtick_escapes = ext != ".go"  # Go raw strings have no escapes
 
     for line in lines:
         buf: list[str] = []
@@ -169,6 +200,17 @@ def strip_comments_by_line(text: str, ext: str) -> list[str]:
                 else:
                     i += 1
                 continue
+            if in_backtick:
+                # Template-literal / raw-string content is data, never code: blank it out.
+                if escaped:
+                    escaped = False
+                elif ch == "\\" and backtick_escapes:
+                    escaped = True
+                elif ch == "`":
+                    in_backtick = False
+                    buf.append(ch)
+                i += 1
+                continue
             if escaped:
                 buf.append(ch)
                 escaped = False
@@ -177,6 +219,11 @@ def strip_comments_by_line(text: str, ext: str) -> list[str]:
             if ch == "\\" and (in_single or in_double):
                 buf.append(ch)
                 escaped = True
+                i += 1
+                continue
+            if has_backtick and ch == "`" and not in_single and not in_double:
+                in_backtick = True
+                buf.append(ch)
                 i += 1
                 continue
             if ch == "'" and not in_double:
@@ -255,7 +302,18 @@ def scan_repo(repo: Path) -> dict[str, Any]:
         return {"errors": errors, "warnings": warnings, "info": info}
 
     tracked = list_git_files(repo, [])
-    untracked = list_git_files(repo, ["--others", "--exclude-standard"])
+    untracked_all = list_git_files(repo, ["--others", "--exclude-standard"])
+    untracked = [p for p in untracked_all if vendor_dir_of(p) is None]
+    unignored_vendor = sorted({d for p in untracked_all if (d := vendor_dir_of(p))})
+    if unignored_vendor:
+        shown = ", ".join(unignored_vendor[:5]) + (" ..." if len(unignored_vendor) > 5 else "")
+        warnings.append(
+            {
+                "code": "vendor-dir-not-ignored",
+                "path": ".gitignore",
+                "message": f"Dependency/build directories are not in .gitignore (skipped from scan): {shown}",
+            }
+        )
     content_files = sorted({p for p in (*tracked, *untracked) if not is_excluded_for_content(p)})
 
     # 1. Tracked .env* files (ERROR)
@@ -307,7 +365,7 @@ def scan_repo(repo: Path) -> dict[str, Any]:
         ext = full.suffix.lower()
         bp_rules = BREAKPOINT_RULES.get(ext, [])
         print_rule = PRINT_WARNING_RULES.get(ext)
-        scan_generic_creds = ext != ".md" and full.name.lower() != ".env.example"
+        scan_generic_creds = ext != ".md" and full.name.lower() != ".env.example" and not is_test_path(rel)
 
         try:
             text = full.read_text(encoding="utf-8", errors="replace")

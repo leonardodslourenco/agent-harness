@@ -513,9 +513,9 @@ def filter_add_candidates_by_paths(
     matched: list[str] = []
     for cand in candidates:
         cand_norm = cand.replace("\\", "/")
-        if any(cand_norm == pref or cand_norm.startswith(pref + "/") for pref in prefixes):
-            matched.append(cand)
-        elif any(fnmatch.fnmatch(cand_norm, pat) for pat in glob_patterns):
+        if any(cand_norm == pref or cand_norm.startswith(pref + "/") for pref in prefixes) or any(
+            fnmatch.fnmatch(cand_norm, pat) for pat in glob_patterns
+        ):
             matched.append(cand)
     return matched
 

@@ -7,6 +7,7 @@ on:
 
 jobs:
   harness:
+    if: github.repository == 'leonardodslourenco/workflow'
     strategy:
       fail-fast: false
       matrix:
@@ -18,31 +19,25 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python 3.12
-        if: hashFiles('.agents/tests/test_harness.py') != ''
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install ruff
-        if: hashFiles('.agents/tests/test_harness.py') != ''
-        run: python -m pip install --disable-pip-version-check ruff
+      - name: Install pinned ruff
+        run: python -m pip install --disable-pip-version-check ruff==0.17.8
 
       - name: Compile harness Python scripts
-        if: hashFiles('.agents/tests/test_harness.py') != ''
         run: python -m py_compile .agents/scripts/guard.py .agents/scripts/preflight.py .agents/tests/test_harness.py
 
-      - name: Validate POSIX pre-commit syntax
-        if: runner.os == 'Linux' && hashFiles('.githooks/pre-commit') != ''
-        run: sh -n .githooks/pre-commit
+      - name: Validate POSIX Git hooks syntax
+        if: runner.os == 'Linux'
+        run: sh -n .githooks/pre-commit .githooks/pre-push
 
       - name: Lint harness scripts
-        if: hashFiles('.agents/tests/test_harness.py') != ''
-        run: ruff check .agents/
+        run: ruff check --select E4,E7,E9,F,B .agents/
 
       - name: Run harness test suite
-        if: hashFiles('.agents/tests/test_harness.py') != ''
         run: python -m unittest discover -s .agents/tests -v
 
       - name: Run preflight self-audit
-        if: hashFiles('.agents/scripts/preflight.py') != ''
         run: python .agents/scripts/preflight.py

@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENTS_DIR = REPO_ROOT / ".agents"
@@ -25,17 +26,19 @@ GUARD_SCRIPT = AGENTS_DIR / "scripts" / "guard.py"
 PREFLIGHT_SCRIPT = AGENTS_DIR / "scripts" / "preflight.py"
 HOOKS_JSON = AGENTS_DIR / "hooks.json"
 PRE_COMMIT_HOOK = REPO_ROOT / ".githooks" / "pre-commit"
+PRE_PUSH_HOOK = REPO_ROOT / ".githooks" / "pre-push"
 
 
-def _load_guard_module() -> Any:
-    spec = importlib.util.spec_from_file_location("workflow_guard", GUARD_SCRIPT)
+def _load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-GUARD_MOD = _load_guard_module()
+GUARD_MOD = _load_module("workflow_guard", GUARD_SCRIPT)
+PREFLIGHT_MOD = _load_module("workflow_preflight", PREFLIGHT_SCRIPT)
 
 
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -109,7 +112,6 @@ class GuardHookTests(unittest.TestCase):
             repo = init_temp_repo(Path(td) / "repo", branch="feat/demo")
             payload = json.dumps(make_payload("git push origin feat/demo", cwd=repo))
             if os.name == "nt":
-                # Validate both shell=True (raw cmd /c) and explicit ["cmd", "/c", cmd]
                 for mode, args, kw in (
                     ("shell=True", cmd, {"shell": True}),
                     ("cmd /c", ["cmd", "/c", cmd], {}),
@@ -154,7 +156,6 @@ class GuardHookTests(unittest.TestCase):
             fake_bin = td_path / "bin"
             fake_bin.mkdir()
 
-            # 1) Simulate failing Python 2 `python` + working `python3`
             py2_stub = fake_bin / "python"
             py2_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             py2_stub.chmod(0o755)
@@ -175,10 +176,8 @@ class GuardHookTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            out = json.loads(proc.stdout.strip())
-            self.assertEqual(out["decision"], "deny")
+            self.assertEqual(json.loads(proc.stdout.strip())["decision"], "deny")
 
-            # 2) Simulate failing `python` and `python3` stubs + working `py -3`
             (fake_bin / "python3").unlink()
             py3_stub = fake_bin / "python3"
             py3_stub.write_text("#!/bin/sh\necho 'Python was not found' >&2\nexit 127\n", encoding="utf-8")
@@ -200,8 +199,7 @@ class GuardHookTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
-            out2 = json.loads(proc2.stdout.strip())
-            self.assertEqual(out2["decision"], "deny")
+            self.assertEqual(json.loads(proc2.stdout.strip())["decision"], "deny")
 
     def test_strict_stdout_and_fail_safe_on_bad_or_incomplete_input(self) -> None:
         bad_payloads: list[Any] = [
@@ -230,6 +228,7 @@ class GuardHookTests(unittest.TestCase):
                 'echo "git push && gh pr create"',
                 'git commit -m "docs: explain git push and gh pr create"',
                 'git commit -m "-n"',
+                'git commit -m"fix: clean login init"',
                 "git add .env.example",
                 'git commit -m "chore: add .env.example"',
             ]
@@ -243,14 +242,13 @@ class GuardHookTests(unittest.TestCase):
                 )
                 self.assertNotIn("reason", data)
 
-    def test_blocks_direct_mutations_on_main_master_and_separator_semantics(self) -> None:
+    def test_blocks_mutations_checkout_bypasses_and_hook_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             main_repo = init_temp_repo(td_path / "main_repo", branch="main")
             master_repo = init_temp_repo(td_path / "master_repo", branch="master")
             feat_repo = init_temp_repo(td_path / "feat_repo", branch="feat/work")
 
-            # Direct commit, merge, rebase, cherry-pick, revert on main/master
             for cmd in (
                 'git commit -m "x"',
                 "git merge feat/work",
@@ -268,14 +266,13 @@ class GuardHookTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "ask", f"Should not block recovery: {cmd}")
 
-            # Direct commit on master via workspacePaths fallback (no cwd)
+            # Direct commit on master via workspacePaths fallback & git -C
             rc, data, _ = invoke_guard(
                 make_payload('git commit -m "x"', workspace_paths=[str(master_repo)])
             )
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "deny")
 
-            # git -C pointing to main_repo even when base cwd is feat_repo
             rc, data, _ = invoke_guard(
                 make_payload(f'git -C "{main_repo}" commit -m "x"', cwd=feat_repo)
             )
@@ -289,23 +286,29 @@ class GuardHookTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "ask")
 
-            # Semicolon or `||` does NOT guarantee checkout succeeded -> deny!
-            for bad_chain in (
-                'git checkout -b existing; git commit -m "bad"',
-                'git checkout -b existing || git commit -m "bad"',
-                'git switch main && git commit -m "bad"',
-                'git switch main; git commit -m "bad"',
+            # Checkout of files (`.` / `app.py`), `;`/`||` chains, and `--track origin/main` must deny
+            for bad_chain, target_repo in (
+                ('git checkout . && git commit -m "bad"', main_repo),
+                ('git checkout app.py && git commit -m "bad"', main_repo),
+                ('git checkout -b existing; git commit -m "bad"', main_repo),
+                ('git checkout -b existing || git commit -m "bad"', main_repo),
+                ('git switch main && git commit -m "bad"', feat_repo),
+                ('git switch main; git commit -m "bad"', feat_repo),
+                ('git checkout --track origin/main && git commit -m "bad"', feat_repo),
             ):
-                target_repo = feat_repo if "switch main" in bad_chain else main_repo
                 rc, data, _ = invoke_guard(make_payload(bad_chain, cwd=target_repo))
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "deny", f"Expected deny for: {bad_chain}")
 
-            # Bypassing Git hooks via --no-verify / -n is blocked even on feature branch
+            # Bypassing Git hooks via --no-verify / -n / attached -m + --no-verify / -c core.hooksPath
             for bypass in (
                 'git commit --no-verify -m "skip"',
                 'git commit -n -m "skip"',
                 'git commit -nm "skip"',
+                'git commit -m"fix: format" --no-verify',
+                'git -c core.hooksPath=/dev/null commit -m "skip"',
+                'git -ccore.hooksPath=/dev/null commit -m "skip"',
+                'git --config-env=core.hooksPath=EMPTY commit -m "skip"',
             ):
                 rc, data, _ = invoke_guard(make_payload(bypass, cwd=feat_repo))
                 self.assertEqual(rc, 0)
@@ -317,12 +320,10 @@ class GuardHookTests(unittest.TestCase):
             main_repo = init_temp_repo(td_path / "main_repo", branch="main")
             feat_repo = init_temp_repo(td_path / "feat_repo", branch="feat/win")
 
-            # Test with is_windows=True explicitly so both Ubuntu and Windows CI cover these paths
             for cmd in (r"git add .\.env", r"git add sub\.env.prod"):
                 decision, _ = GUARD_MOD.evaluate_command(cmd, str(feat_repo), is_windows=True)
                 self.assertEqual(decision, "deny", f"Windows backslash bypass: {cmd}")
 
-            # Unquoted path containing backslashes on Windows (or real main_repo path on nt)
             main_path_str = str(main_repo)
             for cmd in (
                 f'git -C {main_path_str} commit -m "bad"',
@@ -348,13 +349,11 @@ class GuardHookTests(unittest.TestCase):
             (repo / "sub").mkdir()
             (repo / "sub" / "app.py").write_text("x = 1\n", encoding="utf-8")
 
-            # Direct add of .env / .env.local / forced .env
             for cmd in ("git add .env", "git add -f .env", "git add config/.env.prod"):
                 rc, data, _ = invoke_guard(make_payload(cmd, cwd=repo))
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "deny", f"Should deny: {cmd}")
 
-            # Broad git add with unignored .env files (including `git add ..` from subdirectory)
             (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
             for cmd in ("git add -A", "git add .", "git add config"):
                 rc, data, _ = invoke_guard(make_payload(cmd, cwd=repo))
@@ -364,19 +363,23 @@ class GuardHookTests(unittest.TestCase):
             # From repo/sub: `git add ..` covers repo root (.env) -> deny; `git add .` only covers sub/ -> ask
             rc, data, _ = invoke_guard(make_payload("git add ..", cwd=repo / "sub"))
             self.assertEqual(rc, 0)
-            self.assertEqual(data["decision"], "deny", "git add .. from repo/sub must catch root .env")
+            self.assertEqual(data["decision"], "deny")
 
             rc, data, _ = invoke_guard(make_payload("git add .", cwd=repo / "sub"))
             self.assertEqual(rc, 0)
-            self.assertEqual(data["decision"], "ask", "git add . in clean sub/ should not false-positive")
+            self.assertEqual(data["decision"], "ask")
 
-            # Even if .env was staged earlier out-of-band, git commit MUST check diff --cached and deny
+            # Attached -m ending in `t` must not skip following `.env` path argument
+            rc, data, _ = invoke_guard(make_payload('git commit -m"fix: format" .env', cwd=repo))
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "deny")
+
+            # Out-of-band staged .env and `git commit -am` on modified tracked .env
             self.assertEqual(run_git(repo, "add", "-f", ".env").returncode, 0)
             rc, data, _ = invoke_guard(make_payload('git commit -m "sneaky"', cwd=repo))
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "deny")
 
-            # Also verify `git commit -am` catches modified tracked .env
             self.assertEqual(run_git(repo, "commit", "-m", "seed tracked env").returncode, 0)
             (repo / ".env").write_text("SECRET=999\n", encoding="utf-8")
             rc, data, _ = invoke_guard(make_payload('git commit -am "sneaky -am"', cwd=repo))
@@ -411,7 +414,6 @@ class GuardHookTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "force_ask", f"Expected force_ask for: {cmd}")
 
-            # Shell wrapper hiding a protected commit or .env staging -> deny
             for bad_wrapped in (
                 "sh -c 'git commit -m bad'",
                 'powershell -NoProfile -Command "git commit -m bad"',
@@ -421,24 +423,23 @@ class GuardHookTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "deny", f"Expected deny for: {bad_wrapped}")
 
-            # Safe command inside shell wrapper does not trigger false positive
             rc, data, _ = invoke_guard(make_payload("sh -c \"echo 'git push'\"", cwd=feat))
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "ask")
 
-            # Deny on main commit takes precedence over force_ask on push
             rc, data, _ = invoke_guard(make_payload('git commit -m "bad" && git push', cwd=main))
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "deny")
 
 
-class GitPreCommitHookTests(unittest.TestCase):
-    def test_pre_commit_lf_line_endings_and_executable(self) -> None:
-        raw = PRE_COMMIT_HOOK.read_bytes()
-        self.assertNotIn(b"\r\n", raw, ".githooks/pre-commit must use LF line endings")
-        if os.name != "nt":
-            mode = PRE_COMMIT_HOOK.stat().st_mode
-            self.assertTrue(bool(mode & stat.S_IXUSR), ".githooks/pre-commit must be executable")
+class GitHooksTests(unittest.TestCase):
+    def test_hooks_lf_line_endings_and_executable(self) -> None:
+        for hook in (PRE_COMMIT_HOOK, PRE_PUSH_HOOK):
+            raw = hook.read_bytes()
+            self.assertNotIn(b"\r\n", raw, f"{hook.name} must use LF line endings")
+            if os.name != "nt":
+                mode = hook.stat().st_mode
+                self.assertTrue(bool(mode & stat.S_IXUSR), f"{hook.name} must be executable")
 
     def test_pre_commit_blocks_main_and_env_and_allows_clean_feature_commit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -451,12 +452,10 @@ class GitPreCommitHookTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("protected branch", res.stderr)
 
-            # Switch to feature branch -> commit succeeds
             run_git(repo, "checkout", "-b", "feat/init")
             res = run_git(repo, "commit", "-m", "feat: initial file")
             self.assertEqual(res.returncode, 0, res.stderr)
 
-            # Staged .env blocked
             (repo / ".env").write_text("TOKEN=abc\n", encoding="utf-8")
             run_git(repo, "add", "-f", ".env")
             res = run_git(repo, "commit", "-m", "bad env")
@@ -464,11 +463,34 @@ class GitPreCommitHookTests(unittest.TestCase):
             self.assertIn("environment secret", res.stderr)
             run_git(repo, "reset", "HEAD", ".env")
 
-            # Staged .env.example allowed
             (repo / ".env.example").write_text("TOKEN=\n", encoding="utf-8")
             run_git(repo, "add", ".env.example")
             res = run_git(repo, "commit", "-m", "chore: add env example")
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_pre_push_blocks_main_and_allows_feature_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            remote = td_path / "remote.git"
+            remote.mkdir()
+            self.assertEqual(run_git(remote, "init", "--bare").returncode, 0)
+
+            repo = init_temp_repo(td_path / "local", branch="main")
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            run_git(repo, "add", "README.md")
+            self.assertEqual(run_git(repo, "commit", "-m", "chore: seed").returncode, 0)
+            run_git(repo, "remote", "add", "origin", str(remote))
+            run_git(repo, "config", "core.hooksPath", str(REPO_ROOT / ".githooks"))
+
+            # Direct push to main blocked by pre-push
+            res_main = run_git(repo, "push", "origin", "main")
+            self.assertNotEqual(res_main.returncode, 0)
+            self.assertIn("protected branch", res_main.stderr)
+
+            # Pushing a dedicated feature branch succeeds
+            run_git(repo, "checkout", "-b", "feat/work")
+            res_feat = run_git(repo, "push", "origin", "feat/work")
+            self.assertEqual(res_feat.returncode, 0, res_feat.stderr)
 
 
 class PreflightTests(unittest.TestCase):
@@ -483,7 +505,7 @@ class PreflightTests(unittest.TestCase):
         )
         return proc.returncode, json.loads(proc.stdout)
 
-    def test_clean_cli_repo_exits_zero_with_print_only_as_warning(self) -> None:
+    def test_clean_cli_repo_and_multiline_block_comments(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = init_temp_repo(Path(td) / "cli_repo", branch="feat/cli")
             (repo / ".gitignore").write_text(".env\n.env.*\n!.env.example\n", encoding="utf-8")
@@ -496,7 +518,11 @@ class PreflightTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / "helper.js").write_text(
-                "// Do not leave debugger; statements\nconst x = 1;\n",
+                "/* multi-line comment\n"
+                "   debugger;\n"
+                "*/\n"
+                "// single-line debugger;\n"
+                "const x = 1;\n",
                 encoding="utf-8",
             )
             run_git(repo, "add", ".gitignore", ".env.example", "cli.py", "helper.js")
@@ -505,17 +531,15 @@ class PreflightTests(unittest.TestCase):
             rc, data = self.run_preflight(repo)
             self.assertEqual(rc, 0, data)
             self.assertEqual(data["errors"], [])
-            warn_codes = {w["code"] for w in data["warnings"]}
-            self.assertIn("console-print", warn_codes)
+            self.assertIn("console-print", {w["code"] for w in data["warnings"]})
 
-    def test_errors_fail_with_exit_one(self) -> None:
+    def test_errors_fail_including_star_prefixed_code_and_agents_junk(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = init_temp_repo(Path(td) / "dirty_repo", branch="feat/test")
             (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
             (repo / ".env").write_text("A=1\n", encoding="utf-8")
-            (repo / "__pycache__").mkdir()
-            (repo / "__pycache__" / "mod.pyc").write_bytes(b"\x00\x01")
-            # Build synthetic secrets dynamically so this test file never holds literal secrets
+            (repo / ".agents" / "scripts" / "__pycache__").mkdir(parents=True)
+            (repo / ".agents" / "scripts" / "__pycache__" / "guard.pyc").write_bytes(b"\x00\x01")
             fake_aws = "AKIA" + "0" * 16
             fake_gh = "ghp_" + "a" * 36
             (repo / "bad.py").write_text(
@@ -523,8 +547,17 @@ class PreflightTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / "bad.js").write_text("debugger;\nconsole.log('hi');\n", encoding="utf-8")
+            (repo / "bad.rs").write_text("*ptr = dbg!(x);\n", encoding="utf-8")
             run_git(
-                repo, "add", "-f", ".gitignore", ".env", "__pycache__/mod.pyc", "bad.py", "bad.js"
+                repo,
+                "add",
+                "-f",
+                ".gitignore",
+                ".env",
+                ".agents/scripts/__pycache__/guard.pyc",
+                "bad.py",
+                "bad.js",
+                "bad.rs",
             )
             run_git(repo, "commit", "-m", "chore: fixtures")
 
@@ -536,13 +569,19 @@ class PreflightTests(unittest.TestCase):
             self.assertIn("tracked-junk", err_codes)
             self.assertIn("python-breakpoint", err_codes)
             self.assertIn("js-debugger", err_codes)
+            self.assertIn("rust-dbg", err_codes)
             self.assertIn("secret-aws-access-key", err_codes)
             self.assertIn("secret-github-token", err_codes)
 
-    def test_incomplete_gitignore_and_markdown_high_confidence_secrets_fail(self) -> None:
+    def test_global_excludes_cannot_mask_missing_local_gitignore_and_md_secrets_fail(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = init_temp_repo(Path(td) / "md_repo", branch="feat/docs")
-            # Only ignores .env, missing .env.local and .env.production
+            td_path = Path(td)
+            global_ignore = td_path / "global_ignore"
+            global_ignore.write_text(".env\n.env.*\n", encoding="utf-8")
+
+            repo = init_temp_repo(td_path / "md_repo", branch="feat/docs")
+            run_git(repo, "config", "core.excludesFile", str(global_ignore))
+            # Local .gitignore only ignores .env, NOT .env.local/.env.production (masked by global!)
             (repo / ".gitignore").write_text(".env\n", encoding="utf-8")
             fake_gh = "ghp_" + "b" * 36
             (repo / "README.md").write_text(
@@ -575,6 +614,48 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(len(print_warns), 10)
             self.assertEqual(len(trunc_warns), 1)
             self.assertIn("15 more", trunc_warns[0]["message"])
+
+    def test_gitleaks_excerpt_and_timeout_handled_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "gl_repo", branch="feat/gl")
+            (repo / ".gitignore").write_text(".env\n.env.*\n!.env.example\n", encoding="utf-8")
+            run_git(repo, "add", ".gitignore")
+            run_git(repo, "commit", "-m", "chore: init")
+
+            fake_gl_res = subprocess.CompletedProcess(
+                args=["gitleaks"],
+                returncode=1,
+                stdout="",
+                stderr="Finding: secret in app.py:12 (commit abc123)\n",
+            )
+            orig_run = subprocess.run
+
+            def side_effect(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(cmd, list) and cmd and str(cmd[0]).endswith("gitleaks"):
+                    return fake_gl_res
+                return orig_run(cmd, *args, **kwargs)
+
+            with (
+                mock.patch.object(PREFLIGHT_MOD.shutil, "which", return_value="/usr/bin/gitleaks"),
+                mock.patch.object(PREFLIGHT_MOD.subprocess, "run", side_effect=side_effect),
+            ):
+                data = PREFLIGHT_MOD.scan_repo(repo)
+            gl_errs = [e for e in data["errors"] if e["code"] == "gitleaks"]
+            self.assertEqual(len(gl_errs), 1)
+            self.assertIn("app.py:12", gl_errs[0]["message"])
+
+            def timeout_effect(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(cmd, list) and cmd and str(cmd[0]).endswith("gitleaks"):
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
+                return orig_run(cmd, *args, **kwargs)
+
+            with (
+                mock.patch.object(PREFLIGHT_MOD.shutil, "which", return_value="/usr/bin/gitleaks"),
+                mock.patch.object(PREFLIGHT_MOD.subprocess, "run", side_effect=timeout_effect),
+            ):
+                data_to = PREFLIGHT_MOD.scan_repo(repo)
+            self.assertEqual(data_to["info"]["gitleaks"], "timeout")
+            self.assertIn("gitleaks-timeout", {e["code"] for e in data_to["errors"]})
 
     def test_warns_when_local_githooks_not_activated_and_normalizes_paths(self) -> None:
         with tempfile.TemporaryDirectory() as td:

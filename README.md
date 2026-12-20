@@ -5,9 +5,9 @@ Template de **Context + Harness Engineering** (`AGENTS.md`, `.agents/hooks.json`
 ## Estrutura
 
 - **`AGENTS.md`**: regras permanentes compactas (idioma, gate de `RUBRIC_CHECKLIST.md` com exceção para labs/hotfixes, debugging com reprodução determinística, verificação `build → lint → testes`, escopo baseado em risco e fluxo `1 branch + 1 PR`).
-- **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` nativo do Antigravity (`run_command`) que bloqueia mecanicamente mutações diretas em `main`/`master` (`commit`, `merge`, `rebase`, `cherry-pick`, `revert`), `--no-verify` e stage/commit de `.env*` (exceto `.env.example`), impõe `force_ask` em `git push`, `gh pr create` e `gh pr merge`, e delega os restantes comandos em modo `ask` (nunca auto-aprovando comandos arbitrários).
-- **`.githooks/pre-commit` + `.gitattributes`**: guarda equivalente em POSIX `sh` puro (sem depender de Python) com line endings LF garantidos, para GitHub Copilot e uso direto no terminal.
-- **`.agents/scripts/preflight.py`**: auditoria pré-entrega determinística separando **`ERROR`** (exit `1`: `.env*` rastreado ou `.env`/`.env.local`/`.env.production` fora do `.gitignore`, segredos de alta precisão inclusive em Markdown, lixo rastreado, breakpoints com análise AST em Python) de **`WARNING`** (exit `0`: `.githooks` inativo, working tree sujo, `print`/`console.log` truncados a 10 ocorrências + contagem total, ficheiros do template).
+- **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` nativo do Antigravity (`run_command`) que bloqueia mecanicamente mutações diretas em `main`/`master` (`commit`, `merge`, `rebase`, `cherry-pick`, `revert`), `--no-verify`/`-c core.hooksPath` e stage/commit de `.env*` (exceto `.env.example`), impõe `force_ask` em `git push`, `gh pr create` e `gh pr merge`, e delega os restantes comandos em modo `ask` (nunca auto-aprovando comandos arbitrários).
+- **`.githooks/pre-commit` + `.githooks/pre-push` + `.gitattributes`**: guardas equivalentes em POSIX `sh` puro (sem depender de Python) com line endings LF garantidos, bloqueando commits/pushes diretos em `main`/`master` e commits de `.env*` no GitHub Copilot e no terminal.
+- **`.agents/scripts/preflight.py`**: auditoria pré-entrega determinística separando **`ERROR`** (exit `1`: `.env*` rastreado ou `.env`/`.env.local`/`.env.production` fora do `.gitignore` local, segredos de alta precisão inclusive em Markdown, lixo rastreado incluindo em `.agents/`, breakpoints com AST Python e comentários multi-linha filtrados) de **`WARNING`** (exit `0`: `.githooks` inativo, working tree sujo, `print`/`console.log` truncados a 10 ocorrências + contagem total, ficheiros do template).
 - **`.agents/skills/` (3 skills sob demanda):**
 
 | Skill | Quando usar |
@@ -40,10 +40,11 @@ Depois de ativar os hooks locais, criar a branch `docs/project-setup`, preencher
 **Linux / macOS / Git Bash:**
 ```bash
 tmp=$(mktemp -d) && git clone --depth=1 --branch main https://github.com/leonardodslourenco/workflow.git "$tmp"
+rm -rf "$tmp/.agents/tests"
 for item in AGENTS.md .agents .githooks .gitattributes .gitignore; do
   if [ -e "$item" ]; then echo "$item já existe (não sobrescrito)"; else cp -R "$tmp/$item" .; fi
 done
-chmod +x .githooks/pre-commit 2>/dev/null || true
+chmod +x .githooks/pre-commit .githooks/pre-push 2>/dev/null || true
 rm -rf "$tmp" && git config core.hooksPath .githooks
 ```
 
@@ -51,6 +52,7 @@ rm -rf "$tmp" && git config core.hooksPath .githooks
 ```powershell
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("wf-" + [guid]::NewGuid())
 git clone --depth=1 --branch main https://github.com/leonardodslourenco/workflow.git $tmp
+Remove-Item "$tmp\.agents\tests" -Recurse -Force -ErrorAction SilentlyContinue
 foreach ($item in @('AGENTS.md', '.agents', '.githooks', '.gitattributes', '.gitignore')) {
   if (Test-Path ".\$item") { Write-Host "$item já existe (não sobrescrito)" } else { Copy-Item "$tmp\$item" . -Recurse }
 }
@@ -60,7 +62,7 @@ git config core.hooksPath .githooks
 
 ## Testar o Harness
 
-Os testes do próprio harness vivem isolados em `.agents/tests/test_harness.py` (fora da raiz, para não interferir com `pytest` ou suites do projeto) e correm automaticamente em `ubuntu-latest` e `windows-latest` via `.github/workflows/ci.yml`:
+Os testes do próprio harness vivem isolados em `.agents/tests/test_harness.py` (fora da raiz, para não interferir com `pytest` ou suites do projeto) e correm automaticamente em `ubuntu-latest` e `windows-latest` via `.github/workflows/ci.yml` (restrito ao repositório template `leonardodslourenco/workflow`):
 
 ```bash
 python3 -m unittest discover -s .agents/tests -v

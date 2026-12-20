@@ -23,9 +23,9 @@ Ler integralmente o enunciado, PDF ou briefing fornecido pelo utilizador (inclui
 - **Restrições Técnicas:** linguagem, versões exatas, bibliotecas obrigatórias ou proibidas, base de dados, sistema operativo ou arquitetura imposta.
 - **Critérios de Avaliação e Entregáveis:** pesos da rubrica, estrutura de submissão, relatório, `README.md`, testes ou demonstração obrigatória.
 
-### 2. Criar `RUBRIC_CHECKLIST.md` na raiz
+### 2. Criar ou atualizar `RUBRIC_CHECKLIST.md` na raiz
 
-Criar o ficheiro `RUBRIC_CHECKLIST.md` na raiz do repositório usando itens `- [ ]` agrupados por prioridade ou marco de execução.
+Criar (ou atualizar, em caso de adenda/revisão do enunciado) `RUBRIC_CHECKLIST.md` na raiz do repositório, na branch `docs/project-setup`, usando itens `- [ ]` agrupados por prioridade ou marco de execução.
 
 Seguir esta estrutura:
 

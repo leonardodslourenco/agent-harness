@@ -1,0 +1,11 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# OS & temporary artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak

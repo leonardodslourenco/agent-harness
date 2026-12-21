@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pure POSIX Git pre-commit guard (no Python required).
-# Blocks direct commits to main/master and staging .env / .env.* (except .env.example).
+# Blocks direct commits to main/master, staging .env* (except .env.example),
+# and scans staged diffs with gitleaks when installed (strict via REQUIRE_GITLEAKS=1).
 
 set -eu
 
@@ -33,6 +34,19 @@ if [ -n "$blocked" ]; then
   printf 'ERROR: Committing environment secret file(s) is blocked:\n%s' "$blocked" >&2
   printf 'Unstage them (git reset HEAD <file>) and ensure .env is in .gitignore.\n' >&2
   exit 1
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks protect --staged --no-banner --redact; then
+    printf 'ERROR: gitleaks detected potential secret(s) in staged changes.\n' >&2
+    exit 1
+  fi
+elif [ "${REQUIRE_GITLEAKS:-0}" = "1" ]; then
+  printf 'ERROR: gitleaks is required (REQUIRE_GITLEAKS=1) but not installed.\n' >&2
+  printf 'Install gitleaks: https://github.com/gitleaks/gitleaks#installing\n' >&2
+  exit 1
+else
+  printf 'WARNING: gitleaks not installed; skipping staged secret scan (set REQUIRE_GITLEAKS=1 to enforce).\n' >&2
 fi
 
 exit 0

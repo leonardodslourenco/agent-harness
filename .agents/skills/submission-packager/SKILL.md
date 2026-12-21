@@ -16,10 +16,10 @@ Audita o projeto antes da entrega final com verificações determinísticas e pr
 
 1. **Auditar rubrica e suite do projeto:**
    - Ler `RUBRIC_CHECKLIST.md` (se existir), listar todos os `- [ ]` como **obrigatório** vs. **bónus** e confirmar que cada `- [x]` corresponde a ficheiros/testes reais.
-   - Correr os comandos reais de **build → linter → testes** do projeto.
+   - Correr `python3 .agents/scripts/verify.py` (ou `python .agents/scripts/verify.py` em Windows) — ou os comandos reais de **build → linter → testes** se `.agents/verify.json` não estiver preenchido.
 2. **Correr auditoria determinística:**
    - Executar `python3 .agents/scripts/preflight.py` (ou `python .agents/scripts/preflight.py` em Windows) na raiz do repositório.
-   - Resolver todos os **`ERROR`** (exit code `1`: `.env` rastreado ou fora do `.gitignore`, segredos, lixo rastreado, breakpoints) e rever com o utilizador os **`WARNING`** (prints de consola, `.githooks` inativo, ficheiros do template `AGENTS.md`/`.agents/`/`RUBRIC_CHECKLIST.md` a manter ou excluir).
+   - Resolver todos os **`ERROR`** (exit code `1`: `.env` rastreado ou fora do `.gitignore`, segredos, lixo rastreado) e rever com o utilizador os **`WARNING`** (`.githooks` inativo, pastas de dependências fora do `.gitignore`, ficheiros do template `AGENTS.md`/`.agents/`/`RUBRIC_CHECKLIST.md` a manter ou excluir).
 3. **Atualizar `README.md`:**
    - Substituir o `README.md` inicial do template por um guia conciso e reproduzível: **Descrição e Arquitetura**, **Pré-requisitos**, **Instalação/Configuração**, **Como Executar** e **Como Testar** (apenas comandos confirmados no Passo 1).
 4. **Fechar ciclo Git e emitir veredito:**

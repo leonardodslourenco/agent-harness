@@ -18,13 +18,13 @@ Estas regras aplicam-se a todos os turnos neste repositório.
 ## Execução, Debugging e Escopo
 
 - **Debugging disciplinado:** Antes de corrigir um bug, criar uma reprodução determinística a falhar (teste ou comando mínimo) e incluir um teste de regressão na correção.
-- **Verificação obrigatória antes de fechar etapa:** Ler os manifestos/configuração reais do projeto e executar **build/type-check → linter → testes** no terminal. Corrigir erros reais sem silenciar avisos nem apagar testes (parar após 3 tentativas seguidas sem progresso e reportar o bloqueio).
+- **Verificação obrigatória antes de fechar etapa:** Configurar `.agents/verify.json` com os comandos reais de **build/type-check → linter → testes** e correr `python .agents/scripts/verify.py` (também acionado pelo hook `Stop` e pelo CI). Corrigir erros reais sem silenciar avisos nem apagar testes (parar após 3 tentativas seguidas sem progresso e reportar o bloqueio).
 - **Atualizar rubrica:** Se `RUBRIC_CHECKLIST.md` existir, marcar `- [x]` apenas nos itens totalmente implementados e confirmados pelos checks da etapa.
 - **Escopo baseado em risco:** Limitar alterações à tarefa pedida. Pedir confirmação explícita antes de ações destrutivas ou de alto impacto (apagar ficheiros, alterar schemas/migrações de BD, adicionar novas dependências ou refatorizar fora do escopo).
 
 ## Fluxo Git e Guardas Determinísticos
 
-- **Guardas ativos:** hooks do Antigravity e `.githooks/` podem devolver `deny` ou `force_ask`; seguir a razão devolvida e nunca os contornar (`--no-verify`, `core.hooksPath`, `GIT_CONFIG_*`).
+- **Guardas ativos:** hooks do Antigravity (`PreToolUse` + `Stop`), `.githooks/` e Ruleset em `main` podem devolver `deny`, `force_ask` ou `continue`; seguir a razão devolvida e nunca contornar hooks (`--no-verify`, `core.hooksPath`, `GIT_CONFIG_*`).
 - **1 branch + 1 PR por funcionalidade/marco:** Criar branch dedicada a partir da branch base atualizada (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>`, `docs/<nome>`; setup inicial em `docs/project-setup`), com commits locais atómicos em Inglês (Conventional Commits).
 - **Fecho de etapa:** Apresentar resumo (ficheiros, checks executados, progresso na rubrica, branch/commit local e título de PR sugerido) e aguardar confirmação antes de enviar para o remoto.
 

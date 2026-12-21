@@ -12,5 +12,14 @@
         ]
       }
     ]
+  },
+  "workflow-verify-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/verify.py --stop-hook || python3 scripts/verify.py --stop-hook || py -3 scripts/verify.py --stop-hook",
+        "timeout": 180
+      }
+    ]
   }
 }

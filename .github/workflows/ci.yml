@@ -1,4 +1,4 @@
-name: Harness CI
+name: CI
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check ruff==0.17.8
 
       - name: Compile harness Python scripts
-        run: python -m py_compile .agents/scripts/guard.py .agents/scripts/preflight.py .agents/tests/test_harness.py
+        run: python -m py_compile .agents/scripts/guard.py .agents/scripts/preflight.py .agents/scripts/verify.py .agents/tests/test_harness.py
 
       - name: Validate POSIX Git hooks syntax
         if: runner.os == 'Linux'
@@ -39,5 +39,20 @@ jobs:
       - name: Run harness test suite
         run: python -m unittest discover -s .agents/tests -v
 
-      - name: Run preflight self-audit
-        run: python .agents/scripts/preflight.py
+      - name: Run preflight and verify self-checks
+        run: |
+          python .agents/scripts/preflight.py
+          python .agents/scripts/verify.py
+
+  verify:
+    if: github.repository != 'leonardodslourenco/workflow'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Add project runtime setup here (e.g. setup-node, setup-java, setup-go, setup-python)
+      # when configuring `.agents/verify.json` for your academic project.
+      - name: Run project verification (.agents/verify.json)
+        run: python3 .agents/scripts/verify.py

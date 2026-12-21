@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  harness:
+    if: github.repository == 'leonardodslourenco/workflow'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned ruff
+        run: python -m pip install --disable-pip-version-check ruff==0.17.8
+
+      - name: Compile harness Python scripts
+        run: python -m py_compile .agents/scripts/guard.py .agents/scripts/preflight.py .agents/scripts/verify.py .agents/tests/test_harness.py
+
+      - name: Validate POSIX Git hooks syntax
+        if: runner.os == 'Linux'
+        run: sh -n .githooks/pre-commit .githooks/pre-push
+
+      - name: Lint harness scripts
+        run: ruff check --select E4,E7,E9,F,B .agents/
+
+      - name: Run harness test suite
+        run: python -m unittest discover -s .agents/tests -v
+
+      - name: Run preflight and verify self-checks
+        run: |
+          python .agents/scripts/preflight.py
+          python .agents/scripts/verify.py --require-steps-if-code
+
+  verify:
+    if: github.repository != 'leonardodslourenco/workflow'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Add project runtime setup here (e.g. setup-node, setup-java, setup-go, setup-python)
+      # when configuring `.agents/verify.json` for your academic project.
+      - name: Run project verification (.agents/verify.json)
+        run: python3 .agents/scripts/verify.py --require-steps-if-code

@@ -17,7 +17,7 @@ Compila um resumo estruturado e verificável para que um agente numa sessão lim
 ### 1. Recolher o estado real do repositório
 
 Antes de escrever o resumo, verificar no repositório:
-- Branch ativa, alterações por commitar (`git status`) e últimos commits (`git log -n 5 --oneline`);
+- Branch ativa, estado face ao remoto e alterações por commitar (`git status -sb`) e últimos commits (`git log -n 5 --oneline`);
 - Estado atual de `RUBRIC_CHECKLIST.md` (itens concluídos vs. pendentes, se existir);
 - Último resultado conhecido de build, linter e testes (indicar explicitamente se não foi executado recentemente).
 
@@ -37,13 +37,16 @@ Produzir o resumo em Markdown conciso com esta estrutura:
 - <Foco indicado pelo utilizador ou próximo passo imediato>
 
 ## Estado Atual
-- **Branch / Último commit:** `<branch>` (`<hash>`)
+- **Branch / Último commit:** `<branch>` (`<hash>`, estado face ao remoto)
 - **Alterações pendentes:** <limpo ou lista curta de ficheiros modificados>
 - **Progresso na rubrica:** `X/Y` concluídos em `RUBRIC_CHECKLIST.md`
 - **Testes / Build:** <último estado verificado>
 
 ## Decisões Já Aprovadas
 - <Decisões de arquitetura, stack ou âmbito confirmadas pelo utilizador>
+
+## Tentativas Falhadas ou Caminhos Descartados
+- <O que já foi testado e não funcionou, para evitar repetição (ou "Nenhum")>
 
 ## Bloqueios ou Questões em Aberto
 - <Bugs pendentes, dúvidas ou decisões por fechar (ou "Nenhum")>
@@ -57,4 +60,4 @@ Produzir o resumo em Markdown conciso com esta estrutura:
 
 - **Zero segredos:** remover ou redigir quaisquer chaves API, passwords, tokens ou dados pessoais antes de apresentar o texto.
 - Entregar o documento diretamente na resposta em bloco Markdown pronto a copiar para a nova sessão.
-- Se o utilizador pedir para guardar num ficheiro, gravar numa pasta temporária fora do repositório (ex.: `/tmp/`) — **nunca commitar** notas temporárias de handoff no projeto.
+- Se o utilizador pedir para guardar num ficheiro, gravar numa diretoria temporária do sistema fora do repositório — **nunca commitar** notas temporárias de handoff no projeto.

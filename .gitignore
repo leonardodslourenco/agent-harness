@@ -1,0 +1,18 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependency environments
+.venv/
+venv/
+node_modules/
+
+# OS, Python bytecode & temporary artifacts
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.bak

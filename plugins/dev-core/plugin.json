@@ -3,5 +3,5 @@
   "displayName": "Dev Core",
   "version": "1.0.0",
   "description": "Globally safe engineering utilities: strictly read-only cold diff reviewer and clean session handoff skill (zero hooks, zero workspace rules).",
-  "repository": "https://github.com/leonardodslourenco/workflow"
+  "repository": "https://github.com/leonardodslourenco/agent-harness"
 }

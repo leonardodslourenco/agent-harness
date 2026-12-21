@@ -3,5 +3,5 @@
   "displayName": "Design Profile",
   "version": "1.0.0",
   "description": "Opt-in UI and design system profile enforcing DESIGN.md single-source tokens, WCAG 2.1 contrast checks, Mode A/B planning, and anti-slop visual audits.",
-  "repository": "https://github.com/leonardodslourenco/workflow"
+  "repository": "https://github.com/leonardodslourenco/agent-harness"
 }

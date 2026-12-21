@@ -1,4 +1,4 @@
-# Agent Harness (`leonardodslourenco/workflow`)
+# Agent Harness (`leonardodslourenco/agent-harness`)
 
 Unified **Google Antigravity native plugin bundle + minimal per-project template** with zero script duplication inside application repositories.
 
@@ -27,12 +27,12 @@ Clone this repository once to `~/agent-harness`:
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/leonardodslourenco/workflow.git "$HOME\agent-harness"
+git clone https://github.com/leonardodslourenco/agent-harness.git "$HOME\agent-harness"
 ```
 
 **Linux / macOS:**
 ```bash
-git clone https://github.com/leonardodslourenco/workflow.git ~/agent-harness
+git clone https://github.com/leonardodslourenco/agent-harness.git ~/agent-harness
 ```
 
 Register **only `dev-core`** globally in `~/.gemini/config/plugins.json` (never enable `dev-harness` globally so external repos are not affected):
@@ -101,14 +101,3 @@ ruff check --select E4,E7,E9,F,B plugins/ tests/
 python -m unittest discover -s tests -v
 python plugins/dev-harness/scripts/preflight.py
 ```
-
-## Archiving Retired Repositories
-
-Once this unified harness is merged into `main`, archive the superseded repositories manually (preserving their Git history read-only):
-
-```bash
-gh repo archive leonardodslourenco/workflow-design --yes
-gh repo archive leonardodslourenco/workflow-staff --yes
-```
-
-*(Or via GitHub Web UI: **Settings → General → Danger Zone → Archive this repository**.)*

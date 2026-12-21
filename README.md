@@ -9,7 +9,7 @@ Template de **Context + Harness Engineering** para desenvolver projetos académi
 ## Estrutura
 
 - **`AGENTS.md`**: regras permanentes compactas (idioma, gate de `RUBRIC_CHECKLIST.md` com exceção para labs/hotfixes, debugging com reprodução determinística, verificação via `.agents/verify.json`, escopo baseado em risco e fluxo `1 branch + 1 PR`).
-- **`.agents/verify.json` + `.agents/scripts/verify.py`**: fonte única dos comandos de **build → linter → testes** do projeto; executa em fail-fast com orçamento total de timeout (`150s`), limpa a árvore de processos em timeout, devolve apenas a cauda curta do erro (default 40 linhas) e alimenta simultaneamente o terminal local, o hook **`Stop`** (revalida correções até `maxContinuations: 2` via `executionNum`), o aviso inicial **`SessionStart`** (`.githooks` inativo ou código sem `verify.json`) e o job `verify` em `.github/workflows/ci.yml` (`--require-steps-if-code` evita falsos verdes quando já há código).
+- **`.agents/verify.json` + `.agents/scripts/verify.py`**: fonte única dos comandos de **build → linter → testes** do projeto; executa em fail-fast com orçamento total de timeout (`150s`), limpa a árvore de processos em timeout, devolve apenas a cauda curta do erro (default 40 linhas) e alimenta simultaneamente o terminal local, o hook **`Stop`** (revalida correções até `maxContinuations: 2` via `executionNum`, rastreia turnos com edições de código via `PostToolUse` e guarda cache por fingerprint de conteúdo em `.git/` para evitar execuções duplicadas), o aviso inicial **`SessionStart`** (`.githooks` inativo ou código sem `verify.json`) e o job `verify` em `.github/workflows/ci.yml` (`--require-steps-if-code` evita falsos verdes quando já há código).
 - **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` leve que bloqueia mutações/push diretos em `main`/`master`, `--no-verify`/`core.hooksPath`/`GIT_CONFIG_*` e `git add`/`commit` diretos de `.env*`, impõe `force_ask` nos restantes `git push`, `gh pr create` e `gh pr merge`, e delega os demais comandos em `ask` (nunca auto-aprovando).
 - **`.githooks/pre-commit` + `.githooks/pre-push` + `.gitattributes`**: guardas em POSIX `sh` puro com LF garantido; bloqueiam commits/pushes em `main`/`master`, commits de `.env*` (incluindo caminhos com acentos) e correm `gitleaks git --pre-commit --staged` quando instalado (use `REQUIRE_GITLEAKS=1` para tornar obrigatório).
 - **`.agents/scripts/preflight.py`**: auditoria pré-entrega focada em higiene que os linters não cobrem — **`ERROR`** (exit `1`: `.env*` rastreado ou fora do `.gitignore` local, lixo rastreado incluindo `.agents/`, segredos de alta precisão e `gitleaks git`) e **`WARNING`** (exit `0`: `gitleaks` em falta, pastas `.venv`/`node_modules` fora do `.gitignore`, `.githooks` inativo, working tree sujo, ficheiros do template `AGENTS.md`/`.agents`/`.githooks`/`RUBRIC_CHECKLIST.md`). Regras de `print`/`debugger` pertencem aos linters do projeto em `.agents/verify.json`.
@@ -37,12 +37,12 @@ git config core.hooksPath .githooks
 ```
 
 Passos iniciais na branch `docs/project-setup`:
-1. Preencher `[PREENCHER POR PROJETO]` em `AGENTS.md`.
-2. Configurar `.agents/verify.json` com os comandos de build/lint/testes do projeto, por exemplo:
+1. Remover `.agents/tests/` (testes internos do template do workflow) e preencher `[PREENCHER POR PROJETO]` em `AGENTS.md`.
+2. Configurar `.agents/verify.json` com os comandos de build/lint/testes do projeto (excluindo `.agents` no linter se aplicável), por exemplo:
    ```json
    {
      "steps": [
-       { "name": "lint", "command": "ruff check ." },
+       { "name": "lint", "command": "ruff check --exclude .agents ." },
        { "name": "test", "command": "pytest -q" }
      ],
      "tailLines": 40,

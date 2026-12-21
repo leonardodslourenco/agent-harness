@@ -42,6 +42,7 @@ def _load_module(name: str, path: Path) -> Any:
 
 
 GUARD_MOD = _load_module("workflow_guard", GUARD_SCRIPT)
+VERIFY_MOD = _load_module("workflow_verify", VERIFY_SCRIPT)
 PREFLIGHT_MOD = _load_module("workflow_preflight", PREFLIGHT_SCRIPT)
 
 
@@ -101,6 +102,7 @@ class GuardHookTests(unittest.TestCase):
         cfg = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
         self.assertIn("workflow-session-check", cfg)
         self.assertIn("workflow-git-guard", cfg)
+        self.assertIn("workflow-edit-tracker", cfg)
         self.assertIn("workflow-verify-stop", cfg)
 
         session_handlers = cfg["workflow-session-check"]["SessionStart"]
@@ -112,6 +114,10 @@ class GuardHookTests(unittest.TestCase):
         self.assertEqual(pre_groups[0]["matcher"], "run_command")
         pre_cmd = pre_groups[0]["hooks"][0]["command"]
 
+        post_groups = cfg["workflow-edit-tracker"]["PostToolUse"]
+        self.assertIn("edit_file", post_groups[0]["matcher"])
+        post_cmd = post_groups[0]["hooks"][0]["command"]
+
         stop_handlers = cfg["workflow-verify-stop"]["Stop"]
         self.assertIsInstance(stop_handlers, list)
         self.assertNotIn("matcher", stop_handlers[0])
@@ -120,6 +126,15 @@ class GuardHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = init_temp_repo(Path(td) / "repo", branch="main")
             pre_payload = json.dumps(make_pre_tool_payload('git commit -m "bad"', cwd=repo))
+            post_payload = json.dumps(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-1",
+                    "lastUserInput": "edit doc",
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": str(repo / "README.md")}},
+                }
+            )
             stop_payload = json.dumps({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "cwd": str(repo)})
             session_payload = json.dumps({"hookEventName": "SessionStart", "workspacePaths": [str(repo)]})
 
@@ -139,6 +154,7 @@ class GuardHookTests(unittest.TestCase):
                     self.assertEqual(proc.stderr, "")
 
             for hook_cmd, hook_in, expected in (
+                (post_cmd, post_payload, {}),
                 (stop_cmd, stop_payload, {"decision": "stop"}),
                 (session_cmd, session_payload, {}),
             ):
@@ -259,6 +275,8 @@ class GuardHookTests(unittest.TestCase):
                 "git add .env",
                 "git add config/.env.production",
                 'git commit -m "x" .env',
+                'git commit -m "x" -- .env',
+                "git commit -F msg.txt sub/.env.prod",
                 f'git -C "{main}" commit -m "x"',
             )
             for cmd in deny_on_feat:
@@ -270,12 +288,15 @@ class GuardHookTests(unittest.TestCase):
                 decision, _ = GUARD_MOD.evaluate_command(cmd, str(feat), is_windows=True)
                 self.assertEqual(decision, "deny", f"Expected deny on Windows: {cmd}")
 
-            # Legitimate commands stay ask or force_ask
+            # Legitimate commands stay ask or force_ask (including commit messages mentioning `.env`)
             for cmd in (
                 "git add .env.example",
                 "git config core.hooksPath .githooks",
                 "git config --get core.hooksPath",
                 'git commit -m"fix: clean login init"',
+                'git commit -m "docs: explain config/.env"',
+                'git commit -am "docs: mention .env setup"',
+                'git commit --message "explain config/.env"',
             ):
                 decision, _ = GUARD_MOD.evaluate_command(cmd, str(feat), is_windows=False)
                 self.assertEqual(decision, "ask", f"Expected ask: {cmd}")
@@ -367,15 +388,25 @@ class VerifyHookTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(data["failedStep"]["returncode"], 124)
 
-            # 5. --require-steps-if-code skips doc-only repos but fails once app code exists
+            # 5. --require-steps-if-code skips docs/assets (incl. PDF/PNG) but fails once app code exists
             cfg_path.write_text(json.dumps({"steps": []}), encoding="utf-8")
             (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
             (repo / "README.md").write_text("# Docs\n", encoding="utf-8")
-            run_git(repo, "add", "AGENTS.md", "README.md", ".agents/verify.json")
-            run_git(repo, "commit", "-m", "docs: setup")
+            (repo / "docs").mkdir()
+            (repo / "docs" / "enunciado.pdf").write_bytes(b"%PDF-1.4\n")
+            (repo / "docs" / "arch.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            run_git(repo, "add", "AGENTS.md", "README.md", "docs/enunciado.pdf", "docs/arch.png", ".agents/verify.json")
+            run_git(repo, "commit", "-m", "docs: setup with brief pdf and diagram")
             rc, data = self._run_verify_cli(repo, "--require-steps-if-code")
             self.assertEqual(rc, 0, data)
             self.assertEqual(data["status"], "skipped")
+
+            # Untracked directory containing only docs does NOT count as code changes
+            (repo / "notes").mkdir()
+            (repo / "notes" / "draft.md").write_text("# Draft\n", encoding="utf-8")
+            self.assertFalse(VERIFY_MOD.has_non_doc_changes(repo))
+            (repo / "notes" / "draft.md").unlink()
+            (repo / "notes").rmdir()
 
             (repo / "src").mkdir()
             (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
@@ -508,6 +539,153 @@ class VerifyHookTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "stop")
+
+    def test_stop_hook_qa_protection_post_commit_and_no_duplicate_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_temp_repo(Path(td) / "proj", branch="feat/v")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            py = f'"{sys.executable}"'
+            counter_file = Path(td) / "runs.txt"
+            cfg_path = repo / ".agents" / "verify.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Start with failing step to prove Q&A turns do NOT hijack dirty WIP
+            fail_cmd = f'{py} -c "import sys; print(\'fail\'); sys.exit(1)"'
+            cfg_path.write_text(json.dumps({"steps": [{"name": "test", "command": fail_cmd}]}), encoding="utf-8")
+            run_git(repo, "add", "app.py", ".agents/verify.json")
+            run_git(repo, "commit", "-m", "feat: init")
+
+            # Dirty WIP exists, but user asks a pure Q&A question (PostToolUse never fired)
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            qa_stop = {
+                "hookEventName": "Stop",
+                "conversationId": "conv-qa",
+                "lastUserInput": "Explain this algorithm",
+                "executionNum": 0,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "cwd": str(repo),
+            }
+            rc, data, _ = invoke_script(VERIFY_SCRIPT, qa_stop, extra_args=["--stop-hook"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop", "Pure Q&A turn must not trigger Stop on dirty WIP")
+
+            # Doc-only PostToolUse edit does not mark turn as code-edited
+            rc, pdata, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-qa",
+                    "lastUserInput": "Update README",
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": str(repo / "README.md")}},
+                },
+                extra_args=["--mark-edited"],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(pdata, {})
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT, {**qa_stop, "lastUserInput": "Update README"}, extra_args=["--stop-hook"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop")
+
+            # Post-commit bypass: agent edits app.py, commits WITHOUT running verify.py -> Stop catches it
+            turn_prompt = "Implement feature and commit"
+            rc, pdata, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-qa",
+                    "lastUserInput": turn_prompt,
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t2", "name": "edit_file", "args": {"Path": str(repo / "app.py")}},
+                },
+                extra_args=["--mark-edited"],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(pdata, {})
+            run_git(repo, "add", "app.py")
+            run_git(repo, "commit", "-m", "feat: unverified commit")
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT, {**qa_stop, "lastUserInput": turn_prompt}, extra_args=["--stop-hook"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "continue", "Stop must catch unverified post-commit code")
+
+            # Fingerprint cache prevents duplicate verification BOTH before and after `git commit`
+            count_cmd = (
+                f'{py} -c "from pathlib import Path; p = Path(r\'{counter_file}\'); '
+                f'n = int(p.read_text()) if p.exists() else 0; p.write_text(str(n + 1))"'
+            )
+            cfg_path.write_text(json.dumps({"steps": [{"name": "test", "command": count_cmd}]}), encoding="utf-8")
+            (repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+
+            # Agent runs verify.py via CLI (run #1)
+            rc, data = self._run_verify_cli(repo)
+            self.assertEqual(rc, 0, data)
+            self.assertEqual(counter_file.read_text(encoding="utf-8"), "1")
+
+            # Stop on the exact verified dirty state -> skips duplicate run (still 1)
+            invoke_script(
+                VERIFY_SCRIPT,
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-qa",
+                    "lastUserInput": "Fix and verify",
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t3", "name": "edit_file", "args": {"Path": str(repo / "app.py")}},
+                },
+                extra_args=["--mark-edited"],
+            )
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT, {**qa_stop, "lastUserInput": "Fix and verify"}, extra_args=["--stop-hook"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop")
+            self.assertEqual(counter_file.read_text(encoding="utf-8"), "1")
+
+            # Agent commits the exact verified state -> fingerprint is commit-invariant (still 1!)
+            run_git(repo, "add", "app.py", ".agents/verify.json")
+            run_git(repo, "commit", "-m", "feat: verified commit")
+            invoke_script(
+                VERIFY_SCRIPT,
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-qa",
+                    "lastUserInput": "Commit verified",
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t4", "name": "edit_file", "args": {"Path": str(repo / "app.py")}},
+                },
+                extra_args=["--mark-edited"],
+            )
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT, {**qa_stop, "lastUserInput": "Commit verified"}, extra_args=["--stop-hook"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop")
+            self.assertEqual(counter_file.read_text(encoding="utf-8"), "1")
+
+            # Subsequent code edit invalidates cache -> Stop runs verification (becomes 2)
+            (repo / "app.py").write_text("x = 4\n", encoding="utf-8")
+            invoke_script(
+                VERIFY_SCRIPT,
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": "conv-qa",
+                    "lastUserInput": "Another edit",
+                    "cwd": str(repo),
+                    "toolCall": {"id": "t5", "name": "edit_file", "args": {"Path": str(repo / "app.py")}},
+                },
+                extra_args=["--mark-edited"],
+            )
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT, {**qa_stop, "lastUserInput": "Another edit"}, extra_args=["--stop-hook"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop")
+            self.assertEqual(counter_file.read_text(encoding="utf-8"), "2")
 
 
 class GitHooksTests(unittest.TestCase):
@@ -714,6 +892,7 @@ class PreflightTests(unittest.TestCase):
             for valid_path in (".githooks", "./.githooks", str((repo / ".githooks").resolve())):
                 run_git(repo, "config", "core.hooksPath", valid_path)
                 rc, data = self.run_preflight(repo)
+                self.assertEqual(rc, 0)
                 self.assertNotIn("githooks-inactive", {w["code"] for w in data["warnings"]})
 
             # Mocked gitleaks verifies v8.19+ `gitleaks git <repo>` command, finding excerpt + timeout
@@ -753,7 +932,8 @@ class PreflightTests(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["status"], "skipped")
+        if not VERIFY_MOD.has_application_code(REPO_ROOT):
+            self.assertEqual(json.loads(proc.stdout)["status"], "skipped")
 
 
 if __name__ == "__main__":

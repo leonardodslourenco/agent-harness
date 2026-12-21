@@ -21,6 +21,11 @@ PROTECTED = {"main", "master"}
 MUTATIONS = {"commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull"}
 ALLOWED_HOOKS = {".githooks", "./.githooks", ".githooks/", "./.githooks/"}
 PUSH_VALUE_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+COMMIT_VALUE_FLAGS = {
+    "--message", "--file", "--reuse-message", "--reedit-message",
+    "--fixup", "--squash", "--template", "--author", "--date",
+    "--cleanup", "--pathspec-from-file", "--trailer",
+}
 GH_VALUE_FLAGS = {"-R", "--repo", "--hostname"}
 SEG_RE = re.compile(r"""(&&|\|\||;|\||\n)(?=(?:[^'"]|'[^']*'|"[^"]*")*$)""")
 
@@ -79,6 +84,35 @@ def _commit_uses_no_verify(args: list[str]) -> bool:
                     skip_next = idx == len(token) - 2
                     break
     return False
+
+
+def _commit_pathspecs(args: list[str]) -> list[str]:
+    """Return positional path arguments to `git commit`, skipping flag values (e.g. `-m`)."""
+    paths: list[str] = []
+    after_ddash = False
+    skip_next = False
+    for token in args:
+        if after_ddash:
+            paths.append(token)
+            continue
+        if token == "--":
+            after_ddash = True
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if token.startswith("--"):
+            if token in COMMIT_VALUE_FLAGS:
+                skip_next = True
+            continue
+        if token.startswith("-") and len(token) > 1:
+            for idx, ch in enumerate(token[1:]):
+                if ch in "mFCct":
+                    skip_next = idx == len(token) - 2
+                    break
+            continue
+        paths.append(token)
+    return paths
 
 
 def _push_targets_protected(args: list[str], branch: str | None) -> bool:
@@ -175,7 +209,7 @@ def _check_git(args: list[str], env_keys: set[str], cwd: str) -> tuple[str | Non
         if sub == "commit":
             if _commit_uses_no_verify(sub_args):
                 return "Bypassing hooks with `git commit --no-verify` / `-n` is blocked.", None
-            bad = [x for x in sub_args if x != "--" and not x.startswith("-") and is_env_file(x)]
+            bad = [x for x in _commit_pathspecs(sub_args) if is_env_file(x)]
             if bad:
                 return f"Committing forbidden env file(s) is blocked: {', '.join(bad)}.", None
         branch = current_branch(cwd)

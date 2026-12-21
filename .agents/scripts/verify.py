@@ -9,12 +9,14 @@ on failure to keep agent context clean.
 Usage:
 - CLI / CI:      python3 .agents/scripts/verify.py [--cwd DIR] [--require-steps-if-code] [--json]
 - Stop hook:     python3 scripts/verify.py --stop-hook       (reads Stop JSON on stdin)
+- PostToolUse:   python3 scripts/verify.py --mark-edited     (reads PostToolUse JSON on stdin)
 - SessionStart:  python3 scripts/verify.py --session-start   (reads SessionStart JSON on stdin)
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -30,8 +32,19 @@ DEFAULT_STEP_TIMEOUT_SECONDS = 60
 DEFAULT_STOP_BUDGET_SECONDS = 150
 DEFAULT_MAX_CONTINUATIONS = 2
 MAX_TAIL_CHARS = 4000
+MAX_UNTRACKED_FOR_FINGERPRINT = 500
+VERIFY_CACHE_FILE = "workflow-verify-ok"
+TURN_EDITED_FILE = "workflow-turn-edited"
 
-DOC_ONLY_EXTS = {".md", ".txt", ".rst"}
+NON_CODE_EXTS = {
+    ".md", ".txt", ".rst", ".adoc", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".docx", ".pptx", ".odt", ".drawio",
+}
+VENDOR_DIR_PARTS = {
+    ".venv", "venv", "node_modules", "dist", "build",
+    "target", ".tox", ".gradle", ".git", "__pycache__",
+}
 NON_APP_PREFIXES = (".agents/", ".githooks/", ".github/")
 NON_APP_ROOT_FILES = {
     "agents.md",
@@ -278,7 +291,7 @@ def _is_application_file(rel_path: str) -> bool:
         return False
     if norm.lower() in NON_APP_ROOT_FILES:
         return False
-    return Path(norm).suffix.lower() not in DOC_ONLY_EXTS
+    return Path(norm).suffix.lower() not in NON_CODE_EXTS
 
 
 def has_application_code(repo: Path) -> bool:
@@ -287,6 +300,17 @@ def has_application_code(repo: Path) -> bool:
     if proc is None or proc.returncode != 0:
         return False
     return any(_is_application_file(p) for p in proc.stdout.split("\x00") if p)
+
+
+def _dir_has_code_file(root: Path) -> bool:
+    if not root.is_dir():
+        return False
+    for _dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d.lower() not in VENDOR_DIR_PARTS]
+        for name in filenames:
+            if Path(name).suffix.lower() not in NON_CODE_EXTS:
+                return True
+    return False
 
 
 def has_non_doc_changes(repo: Path) -> bool:
@@ -305,9 +329,198 @@ def has_non_doc_changes(repo: Path) -> bool:
         if " -> " in raw:
             raw = raw.split(" -> ", 1)[1].strip()
         raw = raw.strip('"')
-        if Path(raw).suffix.lower() not in DOC_ONLY_EXTS:
+        if raw.endswith("/"):
+            if _dir_has_code_file(repo / raw.rstrip("/")):
+                return True
+        elif Path(raw).suffix.lower() not in NON_CODE_EXTS:
             return True
     return False
+
+
+def _git_dir(repo: Path) -> Path | None:
+    proc = _run_git(repo, ["rev-parse", "--git-dir"], timeout=5)
+    if proc is None or proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    raw = Path(proc.stdout.strip())
+    return raw if raw.is_absolute() else (repo / raw).resolve()
+
+
+def _read_state_json(git_dir: Path | None, filename: str) -> dict[str, Any] | None:
+    if git_dir is None:
+        return None
+    path = git_dir / filename
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _write_state_json(git_dir: Path | None, filename: str, data: dict[str, Any]) -> None:
+    if git_dir is None:
+        return
+    try:
+        (git_dir / filename).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_state_file(git_dir: Path | None, filename: str) -> None:
+    if git_dir is None:
+        return
+    try:
+        (git_dir / filename).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _turn_key(payload: dict[str, Any]) -> str | None:
+    conv = payload.get("conversationId")
+    user_input = payload.get("lastUserInput")
+    if not isinstance(conv, str) or not conv:
+        return None
+    raw = f"{conv}\x00{user_input if isinstance(user_input, str) else ''}"
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _expand_untracked(repo: Path, rel: str, out: list[str]) -> bool:
+    """Append non-vendor untracked files under `rel` to `out`; returns False if cap exceeded."""
+    clean = rel.replace("\\", "/")
+    if any(part.lower() in VENDOR_DIR_PARTS for part in clean.rstrip("/").split("/")):
+        return True
+    target = repo / clean.rstrip("/")
+    if clean.endswith("/") or target.is_dir():
+        for dirpath, dirnames, filenames in os.walk(target):
+            dirnames[:] = [d for d in dirnames if d.lower() not in VENDOR_DIR_PARTS]
+            for name in filenames:
+                rel_file = (Path(dirpath) / name).relative_to(repo).as_posix()
+                out.append(rel_file)
+                if len(out) > MAX_UNTRACKED_FOR_FINGERPRINT:
+                    return False
+    elif target.is_file():
+        out.append(clean)
+        if len(out) > MAX_UNTRACKED_FOR_FINGERPRINT:
+            return False
+    return True
+
+
+def repo_fingerprint(repo: Path, config_path: Path) -> str | None:
+    """Compute a commit-invariant content fingerprint of the repository + verify.json."""
+    ls_proc = _run_git(repo, ["ls-files", "-s", "-z"], timeout=10)
+    st_proc = _run_git(repo, ["status", "--porcelain", "-z"], timeout=10)
+    if ls_proc is None or st_proc is None or ls_proc.returncode != 0 or st_proc.returncode != 0:
+        return None
+
+    blobs: dict[str, str] = {}
+    for entry in ls_proc.stdout.split("\x00"):
+        if not entry or "\t" not in entry:
+            continue
+        meta, rel = entry.split("\t", 1)
+        parts = meta.split()
+        if len(parts) >= 2:
+            blobs[rel.replace("\\", "/")] = parts[1]
+
+    dirty_paths: list[str] = []
+    status_items = st_proc.stdout.split("\x00")
+    i = 0
+    while i < len(status_items):
+        entry = status_items[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        xy = entry[:2]
+        rel = entry[3:].replace("\\", "/")
+        if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
+            if i < len(status_items):
+                blobs.pop(status_items[i].replace("\\", "/"), None)
+                i += 1
+        if xy == "??":
+            if not _expand_untracked(repo, rel, dirty_paths):
+                return None
+        elif (repo / rel).is_file():
+            dirty_paths.append(rel)
+        else:
+            blobs.pop(rel, None)
+
+    unique_dirty = sorted({p for p in dirty_paths if "\n" not in p})
+    if unique_dirty:
+        try:
+            ho = subprocess.run(
+                ["git", "-C", str(repo), "hash-object", "--stdin-paths"],
+                input="\n".join(unique_dirty) + "\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        hashes = ho.stdout.splitlines()
+        if ho.returncode != 0 or len(hashes) != len(unique_dirty):
+            return None
+        for rel, sha in zip(unique_dirty, hashes, strict=True):
+            blobs[rel] = sha.strip()
+
+    digest = hashlib.sha256()
+    if config_path.is_file():
+        try:
+            digest.update(b"CFG\x00" + config_path.read_bytes() + b"\x00")
+        except OSError:
+            pass
+    for rel in sorted(blobs):
+        digest.update(f"{rel}\x00{blobs[rel]}\n".encode("utf-8", errors="replace"))
+    return digest.hexdigest()
+
+
+def _record_verified_pass(repo: Path, config_path: Path) -> None:
+    git_dir = _git_dir(repo)
+    fp = repo_fingerprint(repo, config_path)
+    if git_dir is not None and fp is not None:
+        _write_state_json(git_dir, VERIFY_CACHE_FILE, {"fingerprint": fp})
+
+
+def _is_already_verified(repo: Path, config_path: Path) -> bool:
+    git_dir = _git_dir(repo)
+    cached = _read_state_json(git_dir, VERIFY_CACHE_FILE)
+    if not cached or not isinstance(cached.get("fingerprint"), str):
+        return False
+    current = repo_fingerprint(repo, config_path)
+    return current is not None and current == cached["fingerprint"]
+
+
+def handle_mark_edited() -> int:
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else None
+        if not isinstance(payload, dict) or payload.get("error"):
+            emit_json({})
+            return 0
+
+        tool_call = payload.get("toolCall")
+        args = tool_call.get("args") if isinstance(tool_call, dict) else None
+        target = None
+        if isinstance(args, dict):
+            for key in ("Path", "path", "TargetFile", "targetFile", "FilePath", "filePath"):
+                val = args.get(key)
+                if isinstance(val, str) and val.strip():
+                    target = val.strip()
+                    break
+
+        if target and Path(target).suffix.lower() in NON_CODE_EXTS:
+            emit_json({})
+            return 0
+
+        tkey = _turn_key(payload)
+        if tkey:
+            repo = _repo_from_payload(payload)
+            _write_state_json(_git_dir(repo), TURN_EDITED_FILE, {"turnKey": tkey})
+        emit_json({})
+        return 0
+    except BaseException:  # noqa: BLE001 — never disrupt tool execution
+        emit_json({})
+        return 0
 
 
 def _repo_from_payload(payload: dict[str, Any]) -> Path:
@@ -383,6 +596,7 @@ def handle_stop_hook(config_override: Path | None = None) -> int:
             return 0
 
         repo = _repo_from_payload(payload)
+        git_dir = _git_dir(repo)
         cfg_path = config_override or (repo / DEFAULT_CONFIG_REL)
         config, err = load_config(cfg_path)
 
@@ -390,9 +604,11 @@ def handle_stop_hook(config_override: Path | None = None) -> int:
         max_cont = config["maxContinuations"] if config else DEFAULT_MAX_CONTINUATIONS
         if _is_int(exec_num):
             if exec_num >= max_cont:
+                _clear_state_file(git_dir, TURN_EDITED_FILE)
                 emit_json({"decision": "stop"})
                 return 0
         elif payload.get("continuationActive"):
+            _clear_state_file(git_dir, TURN_EDITED_FILE)
             emit_json({"decision": "stop"})
             return 0
 
@@ -400,9 +616,24 @@ def handle_stop_hook(config_override: Path | None = None) -> int:
             emit_json({"decision": "continue", "reason": f"Verification config error: {err}"})
             return 0
         if not config or not config["steps"]:
+            _clear_state_file(git_dir, TURN_EDITED_FILE)
             emit_json({"decision": "stop"})
             return 0
-        if not config["runWhenClean"] and not has_non_doc_changes(repo):
+
+        if not config["runWhenClean"]:
+            tkey = _turn_key(payload)
+            if tkey is not None:
+                turn_state = _read_state_json(git_dir, TURN_EDITED_FILE)
+                turn_edited = isinstance(turn_state, dict) and turn_state.get("turnKey") == tkey
+                if not turn_edited and not payload.get("continuationActive"):
+                    emit_json({"decision": "stop"})
+                    return 0
+            elif not has_non_doc_changes(repo):
+                emit_json({"decision": "stop"})
+                return 0
+
+        if _is_already_verified(repo, cfg_path):
+            _clear_state_file(git_dir, TURN_EDITED_FILE)
             emit_json({"decision": "stop"})
             return 0
 
@@ -424,6 +655,9 @@ def handle_stop_hook(config_override: Path | None = None) -> int:
             )
             emit_json({"decision": "continue", "reason": msg})
             return 0
+        if report["status"] == "passed":
+            _record_verified_pass(repo, cfg_path)
+        _clear_state_file(git_dir, TURN_EDITED_FILE)
         emit_json({"decision": "stop"})
         return 0
     except BaseException:  # noqa: BLE001 — never trap the agent in an infinite Stop loop
@@ -460,6 +694,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON summary.")
     parser.add_argument("--stop-hook", action="store_true", help="Run as an Antigravity Stop hook (stdin/stdout JSON).")
     parser.add_argument(
+        "--mark-edited",
+        action="store_true",
+        help="Run as an Antigravity PostToolUse hook to record code edits for the current turn.",
+    )
+    parser.add_argument(
         "--session-start",
         action="store_true",
         help="Run as an Antigravity SessionStart hook (stdin/stdout JSON).",
@@ -469,6 +708,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg_override = Path(args.config).resolve() if args.config else None
     if args.stop_hook:
         return handle_stop_hook(cfg_override)
+    if args.mark_edited:
+        return handle_mark_edited()
     if args.session_start:
         return handle_session_start(cfg_override)
 
@@ -501,6 +742,8 @@ def main(argv: list[str] | None = None) -> int:
             report = {"status": "skipped", "reason": reason, "results": []}
     else:
         report = run_verification(repo, config, tail_override=args.tail)
+        if report["status"] == "passed":
+            _record_verified_pass(repo, cfg_path)
 
     if args.json:
         emit_json(report)

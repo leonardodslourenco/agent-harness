@@ -24,7 +24,7 @@ Estas regras aplicam-se a todos os turnos neste repositório.
 
 ## Fluxo Git e Guardas Determinísticos
 
-- **Guardas ativos:** hooks do Antigravity (`SessionStart` + `PreToolUse` + `Stop`), `.githooks/` e Ruleset em `main` podem devolver `deny`, `force_ask` ou `continue`; seguir a razão devolvida e nunca contornar hooks (`--no-verify`, `core.hooksPath`, `GIT_CONFIG_*`).
+- **Guardas ativos:** hooks do Antigravity (`SessionStart` + `PreToolUse` + `PostToolUse` + `Stop`), `.githooks/` e Ruleset em `main` podem devolver `deny`, `force_ask` ou `continue`; seguir a razão devolvida e nunca contornar hooks (`--no-verify`, `core.hooksPath`, `GIT_CONFIG_*`).
 - **1 branch + 1 PR por funcionalidade/marco:** Criar branch dedicada a partir da branch base atualizada (`feat/<nome>`, `fix/<nome>`, `refactor/<nome>`, `docs/<nome>`; setup inicial em `docs/project-setup`), com commits locais atómicos em Inglês (Conventional Commits).
 - **Fecho de etapa:** Apresentar resumo (ficheiros, checks executados, progresso na rubrica, branch/commit local e título de PR sugerido) e aguardar confirmação antes de enviar para o remoto.
 

@@ -218,6 +218,10 @@ class SchemaAndStructureTests(unittest.TestCase):
             self.assertLessEqual(len(text.splitlines()), max_lines, f"{path} exceeded {max_lines} lines")
             self.assertNotIn(".agents/scripts/", text)
             self.assertNotIn("$PLUGIN_ROOT", text)
+            self.assertNotIn("python ../scripts/", text)
+            for rel_target in re.findall(r"\[[^\]]+\]\(([^)]+\.py)\)", text):
+                resolved = (path.parent / rel_target).resolve()
+                self.assertTrue(resolved.is_file(), f"Broken script link {rel_target} in {path}")
 
         # Script line budgets
         self.assertLessEqual(len(GUARD_SCRIPT.read_text(encoding="utf-8").splitlines()), 90)
@@ -232,6 +236,7 @@ class SchemaAndStructureTests(unittest.TestCase):
             text = skill_md.read_text(encoding="utf-8")
             self.assertNotIn(".agents/scripts/", text)
             self.assertNotIn("$PLUGIN_ROOT", text)
+            self.assertNotIn("python ../scripts/", text)
             for rel_target in re.findall(r"\[[^\]]+\]\(([^)]+\.py)\)", text):
                 resolved = (skill_md.parent / rel_target).resolve()
                 self.assertTrue(resolved.is_file(), f"Broken script link {rel_target} in {skill_md}")
@@ -300,6 +305,7 @@ class GuardHookTests(unittest.TestCase):
             'git commit -m "x" .env',
             'git commit -m "x" -- .env',
             "git commit -F msg.txt sub/.env.prod",
+            'git --work-tree /tmp/wt commit --no-verify -m "x"',
         )
         for cmd in deny_cmds:
             decision, _ = GUARD_MOD.evaluate_command(cmd, is_windows=False)
@@ -317,6 +323,8 @@ class GuardHookTests(unittest.TestCase):
             'git commit -m "docs: explain config/.env"',
             'git commit -am "docs: mention .env setup"',
             'git commit --message "explain config/.env"',
+            'git commit -m "docs: explain GIT_CONFIG_COUNT=1"',
+            'rg "GIT_CONFIG_COUNT="',
         )
         for cmd in ask_cmds:
             decision, _ = GUARD_MOD.evaluate_command(cmd, is_windows=False)
@@ -325,6 +333,7 @@ class GuardHookTests(unittest.TestCase):
         force_ask_cmds = (
             "git push",
             "git push -u origin feat/x",
+            "git --git-dir /tmp/x push",
             'gh pr create --base main --title "x" --body "y"',
             'gh -R owner/repo pr create --title "x" --body "y"',
             "gh pr merge 3 --squash",

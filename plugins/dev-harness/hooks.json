@@ -1,0 +1,43 @@
+{
+  "dev-harness-session-check": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python scripts/verify.py --session-start",
+        "timeout": 5
+      }
+    ]
+  },
+  "dev-harness-turn-snapshot": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python scripts/verify.py --snapshot-turn",
+        "timeout": 5
+      }
+    ]
+  },
+  "dev-harness-git-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "dev-harness-verify-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/verify.py --stop-hook",
+        "timeout": 180
+      }
+    ]
+  }
+}

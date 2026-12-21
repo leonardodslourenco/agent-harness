@@ -1,0 +1,7 @@
+{
+  "name": "dev-harness",
+  "displayName": "Dev Harness",
+  "version": "1.0.0",
+  "description": "Opt-in per-project engineering harness with lifecycle hooks (SessionStart, PreInvocation, PreToolUse, Stop), verification runner, lightweight Git speed-bump, and preflight audit.",
+  "repository": "https://github.com/leonardodslourenco/workflow"
+}

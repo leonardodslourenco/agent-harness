@@ -1,0 +1,26 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Machine-local Antigravity plugin opt-in & design previews
+.agents/plugins.json
+design-preview.html
+
+# Dependency & build artifacts
+.venv/
+venv/
+node_modules/
+dist/
+build/
+
+# OS, caches & temporary files
+.DS_Store
+Thumbs.db
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.log
+*.tmp
+*.bak

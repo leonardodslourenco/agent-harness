@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "~/agent-harness/plugins",
+      "include_only": [
+        "dev-harness"
+      ]
+    }
+  ]
+}

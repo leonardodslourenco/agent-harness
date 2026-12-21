@@ -9,7 +9,7 @@ branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 case "$branch" in
   main|master)
     printf 'ERROR: Direct commits to protected branch "%s" are blocked.\n' "$branch" >&2
-    printf 'Create a dedicated branch first (e.g. git checkout -b feat/<name>).\n' >&2
+    printf 'Create a dedicated branch first (e.g. git checkout -b feat/<name>).\n' "$branch" >&2
     exit 1
     ;;
 esac

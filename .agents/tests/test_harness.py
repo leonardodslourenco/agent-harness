@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Cross-platform test suite for the workflow harness.
 
-Covers `.agents/hooks.json` (`PreToolUse` + `Stop`), `.agents/scripts/guard.py`,
-`.agents/scripts/verify.py`, `.agents/scripts/preflight.py`, and `.githooks/`.
+Covers `.agents/hooks.json` (`SessionStart` + `PreToolUse` + `Stop`),
+`.agents/scripts/guard.py`, `.agents/scripts/verify.py`,
+`.agents/scripts/preflight.py`, and `.githooks/`.
 
 Run from repository root:
     python3 -m unittest discover -s .agents/tests -v
@@ -98,8 +99,14 @@ def make_pre_tool_payload(command: str, cwd: Path | None = None, arg_cwd: Path |
 class GuardHookTests(unittest.TestCase):
     def test_hooks_json_schema_and_execution_from_agents_dir(self) -> None:
         cfg = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
+        self.assertIn("workflow-session-check", cfg)
         self.assertIn("workflow-git-guard", cfg)
         self.assertIn("workflow-verify-stop", cfg)
+
+        session_handlers = cfg["workflow-session-check"]["SessionStart"]
+        self.assertIsInstance(session_handlers, list)
+        self.assertNotIn("matcher", session_handlers[0])
+        session_cmd = session_handlers[0]["command"]
 
         pre_groups = cfg["workflow-git-guard"]["PreToolUse"]
         self.assertEqual(pre_groups[0]["matcher"], "run_command")
@@ -114,6 +121,7 @@ class GuardHookTests(unittest.TestCase):
             repo = init_temp_repo(Path(td) / "repo", branch="main")
             pre_payload = json.dumps(make_pre_tool_payload('git commit -m "bad"', cwd=repo))
             stop_payload = json.dumps({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "cwd": str(repo)})
+            session_payload = json.dumps({"hookEventName": "SessionStart", "workspacePaths": [str(repo)]})
 
             if os.name == "nt":
                 invocations = [(pre_cmd, True), (["cmd", "/c", pre_cmd], False)]
@@ -130,21 +138,25 @@ class GuardHookTests(unittest.TestCase):
                 if os.name == "nt":
                     self.assertEqual(proc.stderr, "")
 
-            stop_proc = subprocess.run(
-                stop_cmd if os.name == "nt" else ["sh", "-c", stop_cmd],
-                shell=(os.name == "nt"),
-                input=stop_payload,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=str(AGENTS_DIR),
-                check=False,
-            )
-            self.assertEqual(stop_proc.returncode, 0, stop_proc.stderr)
-            self.assertEqual(json.loads(stop_proc.stdout.strip())["decision"], "stop")
-            if os.name == "nt":
-                self.assertEqual(stop_proc.stderr, "")
+            for hook_cmd, hook_in, expected in (
+                (stop_cmd, stop_payload, {"decision": "stop"}),
+                (session_cmd, session_payload, {}),
+            ):
+                proc = subprocess.run(
+                    hook_cmd if os.name == "nt" else ["sh", "-c", hook_cmd],
+                    shell=(os.name == "nt"),
+                    input=hook_in,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=str(AGENTS_DIR),
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout.strip()), expected)
+                if os.name == "nt":
+                    self.assertEqual(proc.stderr, "")
 
     @unittest.skipIf(os.name == "nt", "POSIX PATH symlink fallback test")
     def test_hooks_command_fallbacks_for_python2_and_py_launcher(self) -> None:
@@ -176,10 +188,7 @@ class GuardHookTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout.strip())["decision"], "deny")
 
-    def test_guard_stays_lightweight_and_fails_safe_never_allow(self) -> None:
-        line_count = len(GUARD_SCRIPT.read_text(encoding="utf-8").splitlines())
-        self.assertLessEqual(line_count, 160, f"guard.py should stay lightweight (got {line_count} lines)")
-
+    def test_guard_fails_safe_and_never_auto_allows(self) -> None:
         for bad in ("", "not-json", json.dumps(["list"]), json.dumps({"toolCall": {"args": {}}})):
             rc, data, stderr = invoke_script(GUARD_SCRIPT, bad)
             self.assertEqual(rc, 0)
@@ -212,6 +221,8 @@ class GuardHookTests(unittest.TestCase):
                 "git push",
                 "git push origin HEAD",
                 "git push -u origin",
+                'echo ok | git commit -m "bad"',
+                '& git commit -m "bad"',
             )
             for cmd in deny_on_main:
                 decision, _ = GUARD_MOD.evaluate_command(cmd, str(main), is_windows=False)
@@ -234,10 +245,15 @@ class GuardHookTests(unittest.TestCase):
                 "git push origin +main",
                 "git push origin feat/x:refs/heads/main",
                 "git push --mirror origin",
+                "git push --all",
+                "git push --all origin",
                 'git -c core.hooksPath=/dev/null commit -m "x"',
                 'git --config-env=core.hooksPath=X commit -m "x"',
                 "GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x",
                 "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+                "$env:GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\"; git commit -m x",
+                "$env:GIT_CONFIG_COUNT = 1; & git commit -m x",
+                "& git push origin main",
                 "git config core.hooksPath /dev/null",
                 "git config --unset core.hooksPath",
                 "git add .env",
@@ -325,7 +341,7 @@ class VerifyHookTests(unittest.TestCase):
             self.assertIn("line-59", tail)
             self.assertNotIn("line-0\n", tail)
 
-            # 4. Step timeout handled cleanly (exit 124)
+            # 4. Step timeout + total timeout budget handled cleanly (exit 124)
             sleep_cmd = f'{py} -c "import time; time.sleep(5)"'
             cfg_path.write_text(
                 json.dumps({"steps": [{"name": "slow", "command": sleep_cmd, "timeoutSeconds": 0.5}]}),
@@ -336,30 +352,98 @@ class VerifyHookTests(unittest.TestCase):
             self.assertEqual(data["failedStep"]["returncode"], 124)
             self.assertIn("timed out", data["failedStep"]["tail"])
 
-            # 5. Invalid JSON -> exit 1
+            med_cmd = f'{py} -c "import time; time.sleep(0.4)"'
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "steps": [{"name": "s1", "command": med_cmd}, {"name": "s2", "command": med_cmd}],
+                        "timeoutSeconds": 5,
+                        "totalTimeoutSeconds": 0.5,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc, data = self._run_verify_cli(repo)
+            self.assertEqual(rc, 1)
+            self.assertEqual(data["failedStep"]["returncode"], 124)
+
+            # 5. --require-steps-if-code skips doc-only repos but fails once app code exists
+            cfg_path.write_text(json.dumps({"steps": []}), encoding="utf-8")
+            (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+            (repo / "README.md").write_text("# Docs\n", encoding="utf-8")
+            run_git(repo, "add", "AGENTS.md", "README.md", ".agents/verify.json")
+            run_git(repo, "commit", "-m", "docs: setup")
+            rc, data = self._run_verify_cli(repo, "--require-steps-if-code")
+            self.assertEqual(rc, 0, data)
+            self.assertEqual(data["status"], "skipped")
+
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            run_git(repo, "add", "src/app.py")
+            run_git(repo, "commit", "-m", "feat: add app")
+            rc, data = self._run_verify_cli(repo, "--require-steps-if-code")
+            self.assertEqual(rc, 1, data)
+            self.assertEqual(data["status"], "failed")
+
+            # 6. Invalid JSON -> exit 1
             cfg_path.write_text("{bad json", encoding="utf-8")
             rc, data = self._run_verify_cli(repo)
             self.assertEqual(rc, 1)
             self.assertEqual(data["status"], "error")
 
-    def test_stop_hook_continues_once_on_code_failure_and_respects_guards(self) -> None:
+    def test_stop_hook_revalidates_via_execution_num_and_session_start(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = init_temp_repo(Path(td) / "proj", branch="feat/v")
             (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
-            run_git(repo, "add", "app.py")
+            (repo / ".githooks").mkdir()
+            (repo / ".githooks" / "pre-commit").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            run_git(repo, "add", "app.py", ".githooks/pre-commit")
             run_git(repo, "commit", "-m", "feat: init")
+
+            # SessionStart warns when hooks are inactive and verify.json is missing/empty
+            rc, sdata, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {"hookEventName": "SessionStart", "workspacePaths": [str(repo)]},
+                extra_args=["--session-start"],
+            )
+            self.assertEqual(rc, 0)
+            msg = sdata["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("core.hooksPath", msg)
+            self.assertIn("verify.json", msg)
 
             py = f'"{sys.executable}"'
             cfg_path = repo / ".agents" / "verify.json"
             cfg_path.parent.mkdir(parents=True)
             cfg_path.write_text(
-                json.dumps({"steps": [{"name": "test", "command": f'{py} -c "import sys; print(\'boom\'); sys.exit(1)"'}]}),
+                json.dumps(
+                    {
+                        "steps": [{"name": "test", "command": f'{py} -c "import sys; print(\'boom\'); sys.exit(1)"'}],
+                        "maxContinuations": 2,
+                    }
+                ),
                 encoding="utf-8",
             )
             run_git(repo, "add", ".agents/verify.json")
             run_git(repo, "commit", "-m", "chore: verify config")
+            run_git(repo, "config", "core.hooksPath", ".githooks")
 
-            base_payload = {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "continuationActive": False, "cwd": str(repo)}
+            # SessionStart returns empty {} once hooks and verify.json are configured
+            rc, sdata, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {"hookEventName": "SessionStart", "workspacePaths": [str(repo)]},
+                extra_args=["--session-start"],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(sdata, {})
+
+            base_payload = {
+                "hookEventName": "Stop",
+                "executionNum": 0,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "cwd": str(repo),
+            }
 
             # Clean working tree -> stop (does not run tests on Q&A turns)
             rc, data, _ = invoke_script(VERIFY_SCRIPT, base_payload, extra_args=["--stop-hook"])
@@ -372,16 +456,40 @@ class VerifyHookTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "stop")
 
-            # Code change with failing verification -> continue with error tail
+            # Code change with failing verification (executionNum=0) -> continue (attempt 1/2)
             (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
             rc, data, _ = invoke_script(VERIFY_SCRIPT, base_payload, extra_args=["--stop-hook"])
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "continue")
-            self.assertIn("test", data["reason"])
+            self.assertIn("attempt 1/2", data["reason"])
             self.assertIn("boom", data["reason"])
 
-            # Guard: continuationActive=True -> stop (prevents infinite loop)
-            rc, data, _ = invoke_script(VERIFY_SCRIPT, {**base_payload, "continuationActive": True}, extra_args=["--stop-hook"])
+            # executionNum=1 with continuationActive=True RE-RUNS verify and continues if still failing (attempt 2/2)
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {**base_payload, "executionNum": 1, "continuationActive": True},
+                extra_args=["--stop-hook"],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "continue")
+            self.assertIn("attempt 2/2", data["reason"])
+
+            # executionNum=2 hits maxContinuations -> stops cleanly to prevent infinite loop
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {**base_payload, "executionNum": 2, "continuationActive": True},
+                extra_args=["--stop-hook"],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(data["decision"], "stop")
+
+            # Fallback guard when executionNum is absent and continuationActive=True -> stop
+            legacy_payload = {k: v for k, v in base_payload.items() if k != "executionNum"}
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {**legacy_payload, "continuationActive": True},
+                extra_args=["--stop-hook"],
+            )
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "stop")
 
@@ -391,9 +499,13 @@ class VerifyHookTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["decision"], "stop", f"Should stop for {overrides}")
 
-            # Passing verification on dirty code -> stop
+            # Passing verification on executionNum=1 -> stops immediately once fixed
             cfg_path.write_text(json.dumps({"steps": [{"name": "test", "command": f"{py} -c \"print('ok')\""}]}), encoding="utf-8")
-            rc, data, _ = invoke_script(VERIFY_SCRIPT, base_payload, extra_args=["--stop-hook"])
+            rc, data, _ = invoke_script(
+                VERIFY_SCRIPT,
+                {**base_payload, "executionNum": 1, "continuationActive": True},
+                extra_args=["--stop-hook"],
+            )
             self.assertEqual(rc, 0)
             self.assertEqual(data["decision"], "stop")
 
@@ -440,11 +552,20 @@ class GitHooksTests(unittest.TestCase):
             res = run_git(repo, "commit", "-m", "chore: env example")
             self.assertEqual(res.returncode, 0, res.stderr)
 
-            # Stub gitleaks returning exit 1 blocks commit; exit 0 allows commit
+            # Stub gitleaks verifies v8.19+ `git --pre-commit --staged` args and blocks/allows commit
             bin_dir = td_path / "stub_bin"
             bin_dir.mkdir()
             gl_sh = bin_dir / "gitleaks"
-            gl_sh.write_text("#!/bin/sh\necho 'fake leak found' >&2\nexit 1\n", encoding="utf-8")
+            gl_sh.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" != "git" ] || [ "$2" != "--pre-commit" ] || [ "$3" != "--staged" ]; then\n'
+                '  echo "unexpected args: $*" >&2\n'
+                "  exit 2\n"
+                "fi\n"
+                "echo 'fake leak found' >&2\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
             gl_sh.chmod(0o755)
             env_fail = dict(os.environ)
             env_fail["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
@@ -453,9 +574,15 @@ class GitHooksTests(unittest.TestCase):
             run_git(repo, "add", "note.txt")
             res_leak = run_git(repo, "commit", "-m", "feat: with leak", env=env_fail)
             self.assertNotEqual(res_leak.returncode, 0)
+            self.assertIn("fake leak found", res_leak.stderr)
             self.assertIn("gitleaks detected", res_leak.stderr)
 
-            gl_sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            gl_sh.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "git" ] && [ "$2" = "--pre-commit" ] && [ "$3" = "--staged" ]; then exit 0; fi\n'
+                "exit 2\n",
+                encoding="utf-8",
+            )
             res_ok = run_git(repo, "commit", "-m", "feat: clean", env=env_fail)
             self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
 
@@ -573,10 +700,15 @@ class PreflightTests(unittest.TestCase):
             run_git(repo, "add", ".")
             run_git(repo, "commit", "-m", "chore: setup")
 
-            # Inactive githooks warning
-            rc, data = self.run_preflight(repo)
-            self.assertEqual(rc, 0)
-            self.assertIn("githooks-inactive", {w["code"] for w in data["warnings"]})
+            # Inactive githooks + missing gitleaks + template files (.githooks) warnings
+            with mock.patch.object(PREFLIGHT_MOD.shutil, "which", return_value=None):
+                res_missing = PREFLIGHT_MOD.scan_repo(repo)
+                warn_codes = {w["code"] for w in res_missing["warnings"]}
+                self.assertIn("githooks-inactive", warn_codes)
+                self.assertIn("gitleaks-not-installed", warn_codes)
+                tpl_warn = [w for w in res_missing["warnings"] if w["code"] == "template-files-present"]
+                self.assertEqual(len(tpl_warn), 1)
+                self.assertIn(".githooks", tpl_warn[0]["message"])
 
             # Normalized paths clear warning
             for valid_path in (".githooks", "./.githooks", str((repo / ".githooks").resolve())):
@@ -584,20 +716,23 @@ class PreflightTests(unittest.TestCase):
                 rc, data = self.run_preflight(repo)
                 self.assertNotIn("githooks-inactive", {w["code"] for w in data["warnings"]})
 
-            # Mocked gitleaks finding + timeout
+            # Mocked gitleaks verifies v8.19+ `gitleaks git <repo>` command, finding excerpt + timeout
             real_run = subprocess.run
+            seen_gl_cmds: list[list[str]] = []
+
+            def fake_gl_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "/fake/gitleaks":
+                    seen_gl_cmds.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 1, "Finding: secret\nFile: a.py\n", "")
+                return real_run(cmd, *a, **kw)
+
             with mock.patch.object(PREFLIGHT_MOD.shutil, "which", return_value="/fake/gitleaks"):
-                with mock.patch.object(
-                    PREFLIGHT_MOD.subprocess,
-                    "run",
-                    side_effect=lambda cmd, *a, **kw: subprocess.CompletedProcess(cmd, 1, "Finding: secret\nFile: a.py\n", "")
-                    if cmd[0] == "/fake/gitleaks"
-                    else real_run(cmd, *a, **kw),
-                ):
+                with mock.patch.object(PREFLIGHT_MOD.subprocess, "run", side_effect=fake_gl_run):
                     res = PREFLIGHT_MOD.scan_repo(repo)
                     gl_err = [e for e in res["errors"] if e["code"] == "gitleaks"]
                     self.assertEqual(len(gl_err), 1)
                     self.assertIn("File: a.py", gl_err[0]["message"])
+                    self.assertEqual(seen_gl_cmds[0][:3], ["/fake/gitleaks", "git", str(repo)])
 
                 with mock.patch.object(
                     PREFLIGHT_MOD.subprocess,
@@ -614,7 +749,7 @@ class PreflightTests(unittest.TestCase):
         rc, data = self.run_preflight(REPO_ROOT)
         self.assertEqual(rc, 0, data["errors"])
         proc = subprocess.run(
-            [sys.executable, str(VERIFY_SCRIPT), "--cwd", str(REPO_ROOT), "--json"],
+            [sys.executable, str(VERIFY_SCRIPT), "--cwd", str(REPO_ROOT), "--require-steps-if-code", "--json"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -1,5 +1,7 @@
 {
   "steps": [],
   "tailLines": 40,
-  "timeoutSeconds": 180
+  "timeoutSeconds": 60,
+  "totalTimeoutSeconds": 150,
+  "maxContinuations": 2
 }

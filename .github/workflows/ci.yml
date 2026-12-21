@@ -42,7 +42,7 @@ jobs:
       - name: Run preflight and verify self-checks
         run: |
           python .agents/scripts/preflight.py
-          python .agents/scripts/verify.py
+          python .agents/scripts/verify.py --require-steps-if-code
 
   verify:
     if: github.repository != 'leonardodslourenco/workflow'
@@ -55,4 +55,4 @@ jobs:
       # Add project runtime setup here (e.g. setup-node, setup-java, setup-go, setup-python)
       # when configuring `.agents/verify.json` for your academic project.
       - name: Run project verification (.agents/verify.json)
-        run: python3 .agents/scripts/verify.py
+        run: python3 .agents/scripts/verify.py --require-steps-if-code

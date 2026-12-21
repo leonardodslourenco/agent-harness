@@ -4,15 +4,15 @@ Template de **Context + Harness Engineering** para desenvolver projetos académi
 
 - **Servidor (GitHub):** Ruleset em `main` (PR obrigatório + checks verdes + bloqueio de force-push/eliminação) + Secret Scanning Push Protection — impossível de contornar localmente.
 - **Qualidade de código (fonte única de verdade):** `.agents/verify.json` + `.agents/scripts/verify.py` + hook `Stop` do Antigravity + `.github/workflows/ci.yml` (`verify` job nos projetos filhos).
-- **Acidentes locais:** `.githooks/` (`pre-commit` com `gitleaks protect --staged` + `pre-push`) e `.agents/scripts/guard.py` (lomba local leve via `PreToolUse`).
+- **Acidentes locais:** `.githooks/` (`pre-commit` com `gitleaks git --pre-commit --staged` + `pre-push`) e `.agents/scripts/guard.py` (lomba local leve via `PreToolUse`).
 
 ## Estrutura
 
 - **`AGENTS.md`**: regras permanentes compactas (idioma, gate de `RUBRIC_CHECKLIST.md` com exceção para labs/hotfixes, debugging com reprodução determinística, verificação via `.agents/verify.json`, escopo baseado em risco e fluxo `1 branch + 1 PR`).
-- **`.agents/verify.json` + `.agents/scripts/verify.py`**: fonte única dos comandos de **build → linter → testes** do projeto; executa em fail-fast, devolve apenas a cauda curta do erro (default 40 linhas) e alimenta simultaneamente o terminal local, o hook **`Stop`** do Antigravity (respeitando `continuationActive` para no máximo 1 continuação por turno) e o job `verify` em `.github/workflows/ci.yml`.
+- **`.agents/verify.json` + `.agents/scripts/verify.py`**: fonte única dos comandos de **build → linter → testes** do projeto; executa em fail-fast com orçamento total de timeout (`150s`), limpa a árvore de processos em timeout, devolve apenas a cauda curta do erro (default 40 linhas) e alimenta simultaneamente o terminal local, o hook **`Stop`** (revalida correções até `maxContinuations: 2` via `executionNum`), o aviso inicial **`SessionStart`** (`.githooks` inativo ou código sem `verify.json`) e o job `verify` em `.github/workflows/ci.yml` (`--require-steps-if-code` evita falsos verdes quando já há código).
 - **`.agents/hooks.json` + `.agents/scripts/guard.py`**: hook `PreToolUse` leve que bloqueia mutações/push diretos em `main`/`master`, `--no-verify`/`core.hooksPath`/`GIT_CONFIG_*` e `git add`/`commit` diretos de `.env*`, impõe `force_ask` nos restantes `git push`, `gh pr create` e `gh pr merge`, e delega os demais comandos em `ask` (nunca auto-aprovando).
-- **`.githooks/pre-commit` + `.githooks/pre-push` + `.gitattributes`**: guardas em POSIX `sh` puro com LF garantido; bloqueiam commits/pushes em `main`/`master`, commits de `.env*` (incluindo caminhos com acentos) e correm `gitleaks protect --staged` quando instalado (use `REQUIRE_GITLEAKS=1` para tornar obrigatório).
-- **`.agents/scripts/preflight.py`**: auditoria pré-entrega focada em higiene que os linters não cobrem — **`ERROR`** (exit `1`: `.env*` rastreado ou fora do `.gitignore` local, lixo rastreado incluindo `.agents/`, segredos de alta precisão e `gitleaks`) e **`WARNING`** (exit `0`: pastas `.venv`/`node_modules` fora do `.gitignore`, `.githooks` inativo, working tree sujo, ficheiros do template). Regras de `print`/`debugger` pertencem aos linters do projeto em `.agents/verify.json`.
+- **`.githooks/pre-commit` + `.githooks/pre-push` + `.gitattributes`**: guardas em POSIX `sh` puro com LF garantido; bloqueiam commits/pushes em `main`/`master`, commits de `.env*` (incluindo caminhos com acentos) e correm `gitleaks git --pre-commit --staged` quando instalado (use `REQUIRE_GITLEAKS=1` para tornar obrigatório).
+- **`.agents/scripts/preflight.py`**: auditoria pré-entrega focada em higiene que os linters não cobrem — **`ERROR`** (exit `1`: `.env*` rastreado ou fora do `.gitignore` local, lixo rastreado incluindo `.agents/`, segredos de alta precisão e `gitleaks git`) e **`WARNING`** (exit `0`: `gitleaks` em falta, pastas `.venv`/`node_modules` fora do `.gitignore`, `.githooks` inativo, working tree sujo, ficheiros do template `AGENTS.md`/`.agents`/`.githooks`/`RUBRIC_CHECKLIST.md`). Regras de `print`/`debugger` pertencem aos linters do projeto em `.agents/verify.json`.
 - **`.agents/skills/` (3 skills sob demanda):**
 
 | Skill | Quando usar |
@@ -46,7 +46,9 @@ Passos iniciais na branch `docs/project-setup`:
        { "name": "test", "command": "pytest -q" }
      ],
      "tailLines": 40,
-     "timeoutSeconds": 180
+     "timeoutSeconds": 60,
+     "totalTimeoutSeconds": 150,
+     "maxContinuations": 2
    }
    ```
 3. Ajustar o setup de runtime em `.github/workflows/ci.yml` (job `verify`) se o projeto precisar de Node/Java/Go/etc.

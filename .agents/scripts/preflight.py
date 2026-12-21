@@ -55,7 +55,7 @@ PLACEHOLDER_SUBSTRINGS = (
     "changeme", "example", "your_", "your-", "dummy",
     "placeholder", "replace_me", "<", "${", "{{", "xxxx",
 )
-TEMPLATE_FILES = ("AGENTS.md", ".agents", "RUBRIC_CHECKLIST.md")
+TEMPLATE_FILES = ("AGENTS.md", ".agents", ".githooks", "RUBRIC_CHECKLIST.md")
 
 
 def run_git(repo: Path, args: list[str], *, timeout: int = 15) -> subprocess.CompletedProcess[str]:
@@ -259,7 +259,7 @@ def scan_repo(repo: Path) -> dict[str, Any]:
     if gitleaks_bin:
         try:
             gl = subprocess.run(
-                [gitleaks_bin, "detect", "--source", str(repo), "--no-banner", "--redact", "--exit-code", "1"],
+                [gitleaks_bin, "git", str(repo), "--no-banner", "--redact", "--exit-code", "1"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -285,6 +285,12 @@ def scan_repo(repo: Path) -> dict[str, Any]:
             errors.append({"code": "gitleaks-timeout", "message": "gitleaks timed out after 60s."})
     else:
         info["gitleaks"] = "not_installed"
+        warnings.append(
+            {
+                "code": "gitleaks-not-installed",
+                "message": "gitleaks is not installed; full git-history secret scan was skipped.",
+            }
+        )
 
     # 6. Local .githooks activation (WARNING, path-normalized)
     if (repo / ".githooks" / "pre-commit").is_file():

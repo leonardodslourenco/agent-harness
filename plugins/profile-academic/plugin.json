@@ -3,5 +3,5 @@
   "displayName": "Academic Profile",
   "version": "1.0.0",
   "description": "Opt-in academic project profile enforcing RUBRIC_CHECKLIST.md gating with briefing-analyzer and submission-packager skills.",
-  "repository": "https://github.com/leonardodslourenco/workflow"
+  "repository": "https://github.com/leonardodslourenco/agent-harness"
 }
